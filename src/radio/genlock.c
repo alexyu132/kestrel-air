@@ -90,7 +90,18 @@ static void *gl_thread(void *arg)
         if (line_us <= 0) { continue; }
 
         if (err > GL_DEADBAND_US || err < -GL_DEADBAND_US) {
-            double step = GL_KP * (double)err / line_us;
+            /* Sign: err > 0 means the camera's frame starts late (the
+             * ground sends err = target slack - slack, and the wire
+             * convention is + = camera late), so the camera must run
+             * faster to catch up: a shorter frame, a smaller VBLANK. A
+             * positive trim lengthens the frame (applied VBLANK is base
+             * + trim), so the step is negated. The DESIGN.md §3.4
+             * pseudocode had this backwards (trim += Kp*err), and the
+             * loop as landed copied it: a late camera was slowed further
+             * and the loop diverged at the slew limit instead of
+             * converging. No device ever ran the loop engaged (the ground
+             * had no caller), so nothing in flight changes behaviour. */
+            double step = -GL_KP * (double)err / line_us;
             double max_step = GL_SLEW_LINES_PER_S * (double)GL_TICK_US / 1e6;
             if (step > max_step) { step = max_step; }
             if (step < -max_step) { step = -max_step; }
