@@ -58,11 +58,7 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
     char p[128], want[16], cmd[64];
     (void)sensor; (void)slices;
     if (!((w == 1920 && h == 1080 && rate == 60) ||
-          (w == 1280 && h == 720 && rate == 90) ||
-          /* 960x540 @ ~118 fps via 2x2 binning: UNVERIFIED, probe-only.
-           * The sensor driver refuses the mode until sc231ai_540p_bin
-           * is filled in, so this entry is unreachable until then. */
-          (w == 960 && h == 540 && rate == 118))) return -1;
+          (w == 1280 && h == 720 && rate == 90))) return -1;
     snprintf(want, sizeof(want), "%dp%d", h, rate);
     if (sensor_mode(loaded_mode, sizeof(loaded_mode))) loaded_mode[0] = 0;
     if (strcmp(loaded_mode, want)) {
