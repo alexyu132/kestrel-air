@@ -25,6 +25,7 @@
 #include "common/crc.h"
 #include "kestrel_air.h"
 #include "radio/power_levels.h"
+#include "radio/genlock.h"
 #include "radio/radio.h"
 #include "video/video.h"
 
@@ -236,7 +237,7 @@ void dispatch(const uint8_t *p, int len) {
     // A kestrel-gnd's own command (it sends one in every link-up's handshake):
     // the ground on this link may ask for strips again, later than a stock one
     // would have shown itself.
-    if (id >= KA_CMD_MAX_KBPS && id <= KA_CMD_STRIPS) video_strips_kestrel_ground();
+    if (id >= KA_CMD_MAX_KBPS && id <= KA_CMD_GENLOCK) video_strips_kestrel_ground();
     switch (id) {
     case 0x01: if (len < 5) { puts("ground: argument missing"); break; }
                cfg_set("scenes", v); cfg_save(); image_set_scene(v); break;
@@ -325,6 +326,7 @@ void dispatch(const uint8_t *p, int len) {
     case KA_CMD_MAX_BW:   if (len >= 2) radio_set_max_bw(p[1]); break;
     case KA_CMD_MAX_EXP:  if (len >= 5 && v >= 0) image_set_max_exposure((unsigned)v); break;
     case KA_CMD_STRIPS:   if (len >= 2) video_set_strips(p[1]); break;
+    case KA_CMD_GENLOCK:  if (len >= 5) frameclock_genlock_set(v); break;
     // No flight logs on the air unit's flash any more, whatever the goggle's
     // Debug Info says (/tmp/air.log, in RAM, has the same output).
     case KA_CMD_LOGS:     break;

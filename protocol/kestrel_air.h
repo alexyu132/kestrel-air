@@ -73,6 +73,11 @@
 #define KA_CMD_STRIPS   0x44   // u8: strips a picture is encoded in (KA_SLICE_STRIP), 0 or 1:
                                // whole pictures; an air unit that has them says strips=N/M in
                                // its info, and goes back to whole pictures when the link drops
+#define KA_CMD_GENLOCK  0x45   // s32 LE: genlock phase error, us; + = the air camera's frame
+                               // starts late relative to the ground panel's vblank. The air
+                               // trims its sensor VBLANK (rate only, never a phase step) to
+                               // close it. An air unit that takes it says genlock=1 in its
+                               // info (KA_MSG_INFO). See DESIGN.md section 3.
 
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f

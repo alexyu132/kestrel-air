@@ -58,7 +58,11 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
     char p[128], want[16], cmd[64];
     (void)sensor; (void)slices;
     if (!((w == 1920 && h == 1080 && rate == 60) ||
-          (w == 1280 && h == 720 && rate == 90))) return -1;
+          (w == 1280 && h == 720 && rate == 90) ||
+          /* 960x540 @ ~118 fps via 2x2 binning: UNVERIFIED, probe-only.
+           * The sensor driver refuses the mode until sc231ai_540p_bin
+           * is filled in, so this entry is unreachable until then. */
+          (w == 960 && h == 540 && rate == 118))) return -1;
     snprintf(want, sizeof(want), "%dp%d", h, rate);
     if (sensor_mode(loaded_mode, sizeof(loaded_mode))) loaded_mode[0] = 0;
     if (strcmp(loaded_mode, want)) {
@@ -119,6 +123,7 @@ int camera_has_720p90(void) {
 // (SC231AI: 2240 / 151.2 MHz, 14.8 us), all read from the sensor's subdevice
 // with the exposure the AE service last set.
 static uint32_t frame_lines;   // rows + vertical blanking, as last read
+static uint32_t frame_rows;    // rows, as last read (with frame_lines)
 
 int ar9311_sensor_timing(uint32_t *line_ps, uint32_t *rows, uint32_t *exposure_lines) {
     char path[128];
@@ -139,7 +144,31 @@ int ar9311_sensor_timing(uint32_t *line_ps, uint32_t *rows, uint32_t *exposure_l
     *rows = f.format.height;
     *exposure_lines = (uint32_t)c[2].value;
     frame_lines = f.format.height + (uint32_t)(c[3].value > 0 ? c[3].value : 0);
+    frame_rows = f.format.height;
     return 0;
+}
+
+// The sensor's vertical blanking now, in lines; -1 when never read.
+int ar9311_sensor_vblank(void)
+{
+    if (!frame_lines || !frame_rows) { return -1; }
+    return (int)frame_lines - (int)frame_rows;
+}
+
+// Set the sensor's vertical blanking, in lines. The genlock actuator:
+// one line is ~14.6 us of frame period at 1080p60. Returns 0 or -1.
+// UNVERIFIED: whether the sc231ai driver takes this while streaming.
+int ar9311_sensor_set_vblank(int vblank)
+{
+    char path[128];
+    if (vblank < 0 || ar9311_node("sc231ai", path, sizeof(path))) { return -1; }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) { return -1; }
+    struct v4l2_ext_control c = { .id = V4L2_CID_VBLANK, .value = vblank };
+    struct v4l2_ext_controls cs = { .which = V4L2_CTRL_WHICH_CUR_VAL, .count = 1, .controls = &c };
+    int rc = ioctl(fd, VIDIOC_S_EXT_CTRLS, &cs);
+    close(fd);
+    return rc;
 }
 
 // The capture driver (fpvOS ar-cvisp) completes a buffer `depth` ticks after

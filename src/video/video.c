@@ -25,6 +25,7 @@
 
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,7 +54,11 @@ volatile int venc_running, venc_kbps, venc_fps;
 volatile int venc_recreate;      // ours: tune_poll asks the read loop for a new channel
 int roi_cache[4] = { -1, -1, -1, -1 };
 volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
-volatile int busy;               // bit1 local backlog, bit2 link down
+volatile int busy;               // bit1 local backlog, bit2 link down.
+                                 // RMW'd from the read thread (cache_monitor),
+                                 // the radio thread (video_link) and read by the
+                                 // drop thread: update it only with the
+                                 // __atomic_* builtins below, never plain |= / &=.
 static volatile int send_enabled = 1;
 volatile int cmd_req, cmd_enable;   // send start / stop, taken by the read thread
 uint16_t fc_bitmap = 0xffff;     // flow-control bitmap
@@ -66,7 +71,7 @@ static void cache_monitor(void) {
     static int cnt5;
     int n = ring_count();
     if (n >= 16) {
-        busy |= 2;
+        __atomic_or_fetch(&busy, 2, __ATOMIC_RELAXED);
     } else if (n >= 10) {
         if (!(fc_bitmap & 8)) return;
         if (cnt5 == 0) {
@@ -75,7 +80,7 @@ static void cache_monitor(void) {
         }
         cnt5 = (cnt5 + 1) % 5;
     } else {
-        busy &= ~2;
+        __atomic_and_fetch(&busy, ~2, __ATOMIC_RELAXED);
     }
     // Through a relay, its own video backlog counts too.
     if (radio_relay_mode()) {
@@ -83,7 +88,7 @@ static void cache_monitor(void) {
         int fb = venc_fps ? radio_tgt_bitrate() * 128 / venc_fps : 0;
         int v = radio_relay_vbuf();
         if (fb && v > 3 * fb) {
-            busy |= 2;
+            __atomic_or_fetch(&busy, 2, __ATOMIC_RELAXED);
         } else if (fb && v > fb * 11 / 10) {
             if (video_verbose) printf("video: bitrate down, local backlog (%d)\n", c);
             if (c > 3) { c = 0; venc_down(1); }
@@ -190,7 +195,7 @@ static void *read_thread(void *arg) {
                 shared.stream_pause = 1;
                 roi_cache[0] = -1;
             }
-            busy &= ~2;
+            __atomic_and_fetch(&busy, ~2, __ATOMIC_RELAXED);
             usleep(20000);
             continue;
         }
@@ -199,9 +204,21 @@ static void *read_thread(void *arg) {
             ring_flush(1500);
             int tgt = radio_tgt_bitrate();
             tune_poll();       // ours: a corrected tune file counts at once
+            // Hold venc_mtx across the create: video_set_strips() reads
+            // venc_running/nstrips and publishes strips_wanted under it,
+            // and venc_create() reads strips_wanted here while venc_start()
+            // publishes venc_running. Without this a strips ask landing
+            // mid-create is lost: it sees venc_running == 0, sets no
+            // recreate, and the channel just built runs the old count.
+            // Nothing in venc_create/venc_start takes venc_mtx, and the
+            // 100 ms refuse sleep stays outside the lock, so this cannot
+            // deadlock or stall the radio thread beyond the create itself.
+            pthread_mutex_lock(&venc_mtx);
             venc_recreate = 0;
-            if (venc_create((int)(tgt * 0.8)) == 0) {
-                venc_start();
+            int created = venc_create((int)(tgt * 0.8)) == 0;
+            if (created) venc_start();
+            pthread_mutex_unlock(&venc_mtx);
+            if (created) {
                 roi_update(1);
             } else {
                 usleep(100000);   // refused (a bad tune value?): not a busy loop
@@ -323,6 +340,13 @@ static void *read_thread(void *arg) {
         if (lat_info()) {
             uint64_t enc = t_got > f.pts ? (t_got - f.pts) / 10 : 0;
             ka_put_t10(h + KA_H_T_ENC, enc);
+            if (f.frame_end) {
+                double period = 0, phase = 0; unsigned gen = 0;
+                uint64_t ap = 0;
+                if (frameclock_frame(&period, &phase, &gen) == 0 &&
+                    ap_at(t_got, &ap) == 0)
+                    tstat_phase(ap, period);
+            }
             h[KA_H_TAG] = KA_TAG;    // the version message is only sent in some states: say it here too
             h[KA_H_PROTO] = KA_PROTOCOL;
             h[KA_H_FEAT] = video_features();
@@ -473,7 +497,8 @@ static void *send_thread(void *arg) {
         }
         uint64_t pts;
         memcpy(&pts, h + 18, 8);
-        tstat_add(pts, t_got, t_start, mono_us(), (h[KA_H_SLICE] & KA_SLICE_LAST) != 0);
+        tstat_add(pts, t_got, t_start, mono_us(), (h[KA_H_SLICE] & KA_SLICE_LAST) != 0,
+                  (h[KA_H_SLICE] & KA_SLICE_STRIP) ? (h[KA_H_SLICE] & KA_SLICE_INDEX) : -1);
         ring_release();
     }
     return NULL;
@@ -492,7 +517,7 @@ static void *drop_thread(void *arg) {
         while (venc_running) {
             pthread_mutex_lock(&venc_mtx);
             if (venc_running) {
-                if (left_frames >= 6 || busy) {
+                if (left_frames >= 6 || __atomic_load_n(&busy, __ATOMIC_RELAXED)) {
                     if (enabled) venc_input_enable(0);
                     enabled = 0;
                 } else if (!enabled) {
@@ -508,21 +533,33 @@ static void *drop_thread(void *arg) {
 }
 
 void video_link(int up) {
-    if (up) busy &= ~4;
-    else busy |= 4;
+    if (up) __atomic_and_fetch(&busy, ~4, __ATOMIC_RELAXED);
+    else __atomic_or_fetch(&busy, 4, __ATOMIC_RELAXED);
     // Strips only for the ground that asked (KA_CMD_STRIPS): whatever ground
     // the link finds next asks again (video_strips_link).
     video_strips_link(up);
+}
+
+static void set_fifo(pthread_t t, int prio, const char *tag)
+{
+    struct sched_param sp;
+    sp.sched_priority = prio;
+    if (pthread_setschedparam(t, SCHED_FIFO, &sp) != 0)
+        printf("sched: %s: keeping SCHED_OTHER\n", tag);
 }
 
 int video_start(void) {
     pthread_t t;
     if (ring_init()) return -1;
     if (pthread_create(&t, NULL, send_thread, NULL)) return -1;
+    set_fifo(t, 30, "send");
     pthread_detach(t);
     if (pthread_create(&t, NULL, read_thread, NULL)) return -1;
+    set_fifo(t, 40, "read");
     pthread_detach(t);
     if (pthread_create(&t, NULL, drop_thread, NULL)) return -1;
+    /* drop_thread stays SCHED_OTHER: a 10 ms poll loop that must never
+     * preempt the read/send threads above. */
     pthread_detach(t);
     return 0;
 }

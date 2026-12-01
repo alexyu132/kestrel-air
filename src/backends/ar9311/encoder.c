@@ -99,6 +99,28 @@ static uint8_t *camera_y[BUFFERS];
 static unsigned requeue;          // buffers done with, their last row still to land
 static uint64_t landed_at[BUFFERS];   // when each buffer's last row has landed (mono us)
 static uint32_t land_us;          // the stamp -> its frame's last row landed
+// Per-strip early submit (encode during readout, inside a strip): the
+// fraction of a strip's coded rows that must have landed before its
+// encoder is given the strip (KA_EARLY_STRIP_FRAC, per mille, default
+// 650, clamped 550..850). The race: the camera writes Lc us a row, the
+// encoder reads Le us a row; the encoder must not pass the camera before
+// the strip's last row lands, which needs a gap at submit of at least
+// H*(1-Le/Lc) rows - 0.575*H at Lc=14.8, Le=6.3 us. 0.65 leaves the
+// encoder ~0.18*H rows behind the camera when the strip ends. Below
+// 0.575 the encoder catches the camera mid-strip and reads rows that
+// have not landed yet (stale rows from the buffer's previous frame,
+// which decodes as a plausible-looking torn picture - there is no
+// in-band error for it, so the fraction must be bench-calibrated, see
+// docs/ar9311.md "Encode during readout"). 0 disables: marks at each
+// strip's last row, as before.
+static int early_strip_frac(void) {
+	int f = env_int("KA_EARLY_STRIP_FRAC", 650);
+	if (f <= 0) return 0;
+	if (f < 550) f = 550;
+	if (f > 850) f = 850;
+	return f;
+}
+static unsigned early_forced[STRIPS_MAX];  // strips submitted by force, not by mark
 static unsigned early_n, early_past;  // pictures released at their row, and already past it
 static uint64_t early_wait_us[STRIPS_MAX];
 static size_t camera_y_size[BUFFERS];
@@ -456,11 +478,25 @@ int venc_create(int kbps) {
 		land_us = (uint32_t)((uint64_t)line * rows / 1000000) + 200;   // 16.2 ms at 1080p60
 		memset(landed_at, 0, sizeof(landed_at));
 		y_stride = f->plane_fmt[0].bytesperline;
-		// The marks: a whole picture goes at KA_EARLY_ROW, a strip once its
-		// own last row is in.
+		// The marks: a whole picture goes at KA_EARLY_ROW, a strip once
+		// enough of its rows are in for its encoder - which reads ~2.35x
+		// the camera - not to catch the camera before the strip ends
+		// (early_strip_frac, above). The mark is on the gap: the rows
+		// from the strip's first coded row to the mark.
 		nmarks = !early_row ? 0 : nstrips == 1 ? 1 : nstrips;
-		for (int k = 0; k < nmarks; k++)
-			mark_row[k] = nstrips == 1 ? early_row : (int)(strip[k].y + strip[k].h - 1);
+		for (int k = 0; k < nmarks; k++) {
+			if (nstrips == 1) {
+				mark_row[k] = early_row;
+			} else {
+				const int frac = early_strip_frac();
+				mark_row[k] = frac <= 0
+					? (int)(strip[k].y + strip[k].h - 1)
+					: (int)strip[k].y + (int)strip[k].h * frac / 1000;
+			}
+		}
+		if (nstrips > 1 && early_row && early_strip_frac())
+			printf("video: strips go to their encoders at %d%% of each strip's rows\n",
+			       early_strip_frac());
 	}
 	request_buffers(capture_fd, CAPTURE, MMAP);
 	for (unsigned int i = 0; i < BUFFERS; i++) {
@@ -616,6 +652,9 @@ static int release_landed(int force) {
     const uint64_t st=(uint64_t)waiting_stamp.tv_sec*1000000+waiting_stamp.tv_usec;
     while(waiting>=0 && waiting_next<nstrips) {
         const int k=waiting_next;
+	// A strip submitted before its mark landed (a newer buffer arrived
+	// first) is a forced submit: counted, not silent.
+	if (force && k<nmarks && !early_landed((unsigned)waiting,k)) early_forced[k]++;
         if(!force && k<nmarks && !early_landed((unsigned)waiting,k)) return 0;
         const uint64_t now=mono_us();
         if(k<nmarks) early_wait_us[k]+=now>st?now-st:0;
@@ -632,9 +671,11 @@ static int release_landed(int force) {
             char at[64]; int n=0;
             for(int k=0;k<nstrips;k++) n+=snprintf(at+n,sizeof(at)-(size_t)n,"%s%.2f",k?"/":"",early_wait_us[k]/1000.0/early_n);
             printf("video: strips released %s ms after the stamp on average (%u pictures), "
-                   "%u already past their first at hand-over\n",at,early_n,early_past);
+                   "%u already past their first at hand-over, forced submits %u/%u/%u/%u\n",at,early_n,early_past,
+                   early_forced[0],early_forced[1],early_forced[2],early_forced[3]);
         }
         early_n=0; early_past=0; memset(early_wait_us,0,sizeof(early_wait_us));
+        memset(early_forced,0,sizeof(early_forced));
     }
     return 0;
 }
@@ -691,7 +732,10 @@ static int get_frame(uint8_t *dst,uint32_t room,vframe *out) {
                 if(release_landed(1)) return -1;
                 if(!held[w]) { if(give_back((unsigned)w)) return recover("camera QBUF"); returned++; }
             }
-            if(nmarks && early_landed(index,0)) early_past++;   // its first mark already gone: should not happen
+	    // Its first mark already gone at hand-over: with early marks
+	    // this is the capture DQBUF lagging the mark row, not an error
+	    // (at last-row marks it should not happen).
+            if(nmarks && early_landed(index,0)) early_past++;
             waiting=(int)index; waiting_stamp=b.timestamp; waiting_next=0;
         }
     } else if(errno!=EAGAIN) return recover("camera DQBUF");
@@ -805,18 +849,34 @@ static volatile int strips_unasked, strips_kestrel;
 static volatile uint64_t strips_lapse_at;
 void video_set_strips(int n) {
     n=n<2?1:n>STRIPS_MAX?STRIPS_MAX:n;
-    const int was=strips_wanted>1?strips_wanted:1, again=strips_unasked;
-    strips_wanted=n;
-    strips_unasked=0;
-    strips_lapse_at=0;
-    // A new channel only for another count than the encoder runs.
-    const int runs=venc_running?nstrips:was;
-    if(n==runs) {
-        if(again && n>1) printf("video: strips asked for again - kept\n");
-        return;
+    /*
+     * This runs on ground.c's rx_thread; venc_create() runs on video.c's
+     * read_thread. Read nstrips/venc_running and publish strips_wanted /
+     * venc_recreate under venc_mtx, or a strips command landing
+     * mid-venc_create reads a stale count (missed recreate) or the
+     * previous channel's (spurious recreate). volatile alone does not
+     * order the two writes.
+     */
+    pthread_mutex_lock(&venc_mtx);
+    {
+        const int was=strips_wanted>1?strips_wanted:1, again=strips_unasked;
+        const int runs=venc_running?nstrips:was;
+        strips_wanted=n;
+        strips_unasked=0;
+        strips_lapse_at=0;
+        // A new channel only for another count than the encoder runs.
+        if(n==runs) {
+            if(again && n>1) printf("video: strips asked for again - kept\n");
+            pthread_mutex_unlock(&venc_mtx);
+            return;
+        }
+        printf("video: %s\n",n>1?"strips asked for":"whole pictures again");
+        if(venc_running) {
+            __sync_synchronize();
+            venc_recreate=1;
+        }
     }
-    printf("video: %s\n",n>1?"strips asked for":"whole pictures again");
-    if(venc_running) venc_recreate=1;
+    pthread_mutex_unlock(&venc_mtx);
 }
 void video_strips_link(int up) {
     if(!up) {
