@@ -78,6 +78,12 @@
                                // trims its sensor VBLANK (rate only, never a phase step) to
                                // close it. An air unit that takes it says genlock=1 in its
                                // info (KA_MSG_INFO). See DESIGN.md section 3.
+#define KA_CMD_EARLY_STRIP_FRAC 0x46 // u32 LE: the early-strip fraction, per mille (0: off,
+                               // else 550..850, default 650): how far into each strip the
+                               // encoder starts on it. An air unit that takes it says
+                               // earlyfrac=1 in its info (KA_MSG_INFO); a change takes
+                               // effect at the next picture (the encoder channel is
+                               // recreated, as a Strips change is).
 
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f

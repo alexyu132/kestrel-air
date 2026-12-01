@@ -224,6 +224,8 @@ void tune_poll(void) {
 int video_low_delay_lines(void) { return ir_rows() > 0 ? 128 : 64; }
 // No strips on the HiSilicon encoder: whole pictures, in slices.
 void video_set_strips(int n) { (void)n; }
+// No early submit on the HiSilicon encoder either.
+void video_set_early_strip_frac(int frac) { (void)frac; }
 void video_strips_link(int up) { (void)up; }
 void video_strips_kestrel_ground(void) { }
 void video_strips(int *now, int *max) { *now = *max = 1; }

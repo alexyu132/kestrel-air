@@ -113,8 +113,13 @@ static uint32_t land_us;          // the stamp -> its frame's last row landed
 // in-band error for it, so the fraction must be bench-calibrated, see
 // docs/ar9311.md "Encode during readout"). 0 disables: marks at each
 // strip's last row, as before.
+// The fraction the ground set live (VIDEO > Early Strip,
+// KA_CMD_EARLY_STRIP_FRAC): -1 while no command has come, when the env
+// default above applies. What the running channel was created with, for
+// the setter's change test below.
+static int early_frac_set = -1, early_frac_running = -1;
 static int early_strip_frac(void) {
-	int f = env_int("KA_EARLY_STRIP_FRAC", 650);
+	int f = early_frac_set >= 0 ? early_frac_set : env_int("KA_EARLY_STRIP_FRAC", 650);
 	if (f <= 0) return 0;
 	if (f < 550) f = 550;
 	if (f > 850) f = 850;
@@ -497,6 +502,8 @@ int venc_create(int kbps) {
 		if (nstrips > 1 && early_row && early_strip_frac())
 			printf("video: strips go to their encoders at %d%% of each strip's rows\n",
 			       early_strip_frac());
+		/* What this channel runs: a live change compares against it. */
+		early_frac_running = early_strip_frac();
 	}
 	request_buffers(capture_fd, CAPTURE, MMAP);
 	for (unsigned int i = 0; i < BUFFERS; i++) {
@@ -874,6 +881,31 @@ void video_set_strips(int n) {
         if(venc_running) {
             __sync_synchronize();
             venc_recreate=1;
+        }
+    }
+    pthread_mutex_unlock(&venc_mtx);
+}
+/* The early-strip fraction, live from the ground (VIDEO > Early Strip,
+ * KA_CMD_EARLY_STRIP_FRAC). The marks are computed in venc_create(), so a
+ * change to a running channel recreates it between pictures, as a Strips
+ * change does; a change that arrives before the channel runs is just kept
+ * for the create. The same clamp as early_strip_frac(), so a value the
+ * menu cannot offer is honoured as the nearest one it could.
+ * Runs on ground.c's rx_thread; venc_create() runs on video.c's
+ * read_thread: publish under venc_mtx, as video_set_strips() does. */
+void video_set_early_strip_frac(int frac) {
+    if (frac <= 0) frac = 0;
+    else if (frac < 550) frac = 550;
+    else if (frac > 850) frac = 850;
+    pthread_mutex_lock(&venc_mtx);
+    {
+        const int runs = venc_running ? early_frac_running : -1;
+        early_frac_set = frac;
+        if (venc_running && frac != runs) {
+            printf("video: early strip fraction %d per mille (was %d) - channel recreated\n",
+                   frac, runs);
+            __sync_synchronize();
+            venc_recreate = 1;
         }
     }
     pthread_mutex_unlock(&venc_mtx);

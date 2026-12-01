@@ -165,8 +165,11 @@ static void send_info(void) {
                            /* The ground only sends KA_CMD_GENLOCK to an air
                             * unit whose info says genlock=1 (DESIGN.md §3.2);
                             * only the AR9311 build can trim VBLANK, so only
-                            * it advertises it. */
+                            * it advertises it. The same for KA_CMD_EARLY_
+                            * STRIP_FRAC: only the AR9311 build submits strips
+                            * early, so only it advertises earlyfrac=1. */
                            "genlock=1\n"
+                           "earlyfrac=1\n"
 #endif
                            ,
                            KA_VERSION, os, radio, u.release, stock,
