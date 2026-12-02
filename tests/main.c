@@ -17,6 +17,7 @@ int main(void) {
     test_aptrack();
     test_power();
     test_n3();
+    test_genlock();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

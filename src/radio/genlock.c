@@ -155,6 +155,16 @@ void frameclock_genlock_set(int32_t err_us)
     pthread_mutex_lock(&gl_mtx);
     gl_err_us = err_us;
     gl_err_at = mono_us();
+    /* Re-arm: a VBLANK refusal latches gl_enabled off (the loop cannot
+     * drive a camera that refuses writes), but the refusal may be
+     * transient. A fresh ground command re-arms the loop, so a ground
+     * re-engage revives it without a re-link or reboot; if the write is
+     * refused again the loop disables itself again at once (and logs
+     * again - gl_failed is cleared too). frameclock_genlock_enable() is
+     * otherwise never called: no explicit off path exists, the 5 s
+     * timeout covers it. */
+    gl_enabled = 1;
+    gl_failed = 0;
     if (!gl_started) {
         gl_started = 1;
         if (pthread_create(&gl_th, NULL, gl_thread, NULL)) {
