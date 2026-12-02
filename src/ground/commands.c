@@ -326,7 +326,10 @@ void dispatch(const uint8_t *p, int len) {
     case KA_CMD_MAX_BW:   if (len >= 2) radio_set_max_bw(p[1]); break;
     case KA_CMD_MAX_EXP:  if (len >= 5 && v >= 0) image_set_max_exposure((unsigned)v); break;
     case KA_CMD_STRIPS:   if (len >= 2) video_set_strips(p[1]); break;
-    case KA_CMD_ANTIFLICKER: if (len >= 2) image_set_antiflicker(p[1]); break;
+    // Exactly two bytes: an old ground sends its genlock trim on 0x45 too
+    // (five bytes, s32 LE), and its second byte must never read as a mains
+    // frequency here. A new ground's Anti-Flicker is always two bytes.
+    case KA_CMD_ANTIFLICKER: if (len == 2) image_set_antiflicker(p[1]); break;
     case KA_CMD_GENLOCK:  if (len >= 5) frameclock_genlock_set(v); break;
     case KA_CMD_EARLY_STRIP_FRAC: if (len >= 5) video_set_early_strip_frac(v); break;
     // No flight logs on the air unit's flash any more, whatever the goggle's
