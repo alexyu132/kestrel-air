@@ -29,6 +29,10 @@ void image_low_power(int on);
 // where the backend can (image_max_exposure_live; its info then says maxexp=1).
 int  image_max_exposure_live(void);
 int  image_set_max_exposure(unsigned us);   // 0: none; -1 where not live
+// Ours: the mains frequency the auto exposure avoids banding under
+// (KA_CMD_ANTIFLICKER), where the backend can (its info then says antiflicker=1).
+int  image_antiflicker_live(void);
+int  image_set_antiflicker(int hz);          // 50, 60 or 0: none; -1 where not live
 // Ours: the camera settings this backend applies, by the goggle's names
 // (rotate, scene, ev, wb, wb_lock, sat, contrast, sharpness, 3dnr, focus), comma
 // separated, for its info (cam_ctrl=); NULL: all of the stock ones.

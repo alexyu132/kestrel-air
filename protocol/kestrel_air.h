@@ -73,6 +73,17 @@
 #define KA_CMD_STRIPS   0x44   // u8: strips a picture is encoded in (KA_SLICE_STRIP), 0 or 1:
                                // whole pictures; an air unit that has them says strips=N/M in
                                // its info, and goes back to whole pictures when the link drops
+#define KA_CMD_ANTIFLICKER 0x45 // u8: the mains frequency the auto exposure avoids banding
+                               // under, 50 or 60 (Hz), 0 = none; an air unit that takes it says
+                               // antiflicker=1 in its info. An exposure longer than a mains
+                               // half-period (10 ms, 8.33 ms) is shortened to whole ones, the
+                               // gain making up the rest; a shorter one is left as it is
+#define KA_CMD_EARLY_STRIP_FRAC 0x46 // u32 LE: the early-strip fraction, per mille (0: off,
+                               // else 550..850, default 650): how far into each strip the
+                               // encoder starts on it. An air unit that takes it says
+                               // earlyfrac=1 in its info (KA_MSG_INFO); a change takes
+                               // effect at the next picture (the encoder channel is
+                               // recreated, as a Strips change is).
 #define KA_CMD_GENLOCK  0x47   // s32 LE: genlock phase error, us; + = the air camera's frame
                                // starts late relative to the ground panel's vblank. The air
                                // trims its sensor VBLANK (rate only, never a phase step) to
@@ -80,12 +91,6 @@
                                // info (KA_MSG_INFO). See DESIGN.md section 3. 0x47, not
                                // 0x45: upstream's Anti-Flicker took 0x45 (KA_CMD_ANTIFLICKER),
                                // and ours was there first only in our fork.
-#define KA_CMD_EARLY_STRIP_FRAC 0x46 // u32 LE: the early-strip fraction, per mille (0: off,
-                               // else 550..850, default 650): how far into each strip the
-                               // encoder starts on it. An air unit that takes it says
-                               // earlyfrac=1 in its info (KA_MSG_INFO); a change takes
-                               // effect at the next picture (the encoder channel is
-                               // recreated, as a Strips change is).
 
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f

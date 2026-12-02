@@ -411,6 +411,9 @@ void image_low_power(int on) { (void)on; }       // print-only in stock
 // with the new cap on it, from the AE's operating point. Each bin load (a gain
 // level, a scene, a pipeline restart) takes it too.
 int image_max_exposure_live(void) { return 1; }
+// No anti-flicker here yet: the vendor AE's own is not driven.
+int image_antiflicker_live(void) { return 0; }
+int image_set_antiflicker(int hz) { (void)hz; return -1; }
 int image_set_max_exposure(unsigned us) {
     if (us > 1000000) return -1;
     pthread_mutex_lock(&route_mtx);

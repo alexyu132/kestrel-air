@@ -186,8 +186,8 @@ static void send_info(void) {
     image_get_info(&isp);
     // 720p90, 864p144, the 400 mW level (25 dBm: where the board goes that
     // high, the Lite+; not the Lite's 19 or the P1's 23), the live exposure
-    // cap (KA_CMD_MAX_EXP) and strips have no feature bit (the header's byte
-    // is full): said here.
+    // cap (KA_CMD_MAX_EXP), the anti-flicker (KA_CMD_ANTIFLICKER) and strips
+    // have no feature bit (the header's byte is full): said here.
     // cam_ctrl=: the camera settings it applies (the Lites: all, White
     // Balance's Lock current included; the P1: fewer); a receiver offers only
     // those (wb: kelvin presets, wb_lock: Lock current). strips=: where the
@@ -203,11 +203,12 @@ static void send_info(void) {
     char strips[24] = "";
     if (strips_max > 1) snprintf(strips, sizeof(strips), "strips=%d/%d\n", strips_now, strips_max);
     const int n = len + snprintf(out + len, sizeof(out) - (size_t)len,
-                                 "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
+                                 "readout=%u\nexposure=%u\n%s%s%s%s%s%s%s%s%s%s%srun=%08x\n%s",
                                  camera_readout_us(), (unsigned)isp.exp_time_us,
                                  camera_has_720p90() ? "720p90=1\n" : "",
                                  camera_has_864p144() ? "864p144=1\n" : "",
                                  image_max_exposure_live() ? "maxexp=1\n" : "",
+                                 image_antiflicker_live() ? "antiflicker=1\n" : "",
                                  cam ? "cam_ctrl=" : "", cam ? cam : "", cam ? "\n" : "",
                                  modes ? "modes=" : "", modes ? modes : "", modes ? "\n" : "", strips, run,
                                  model_max_dbm() >= 25 ? "pwr400=1\n" : "");

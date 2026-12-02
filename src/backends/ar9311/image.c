@@ -35,6 +35,27 @@ static void write_num(const char *path, long v) {
 }
 static void write_cap(void) { write_num(CAP_FILE, image_max_exposure_us); }
 int image_max_exposure_live(void) { return 1; }
+
+// The AE's anti-flicker (its --banding: an exposure longer than a mains
+// half-period shortened to whole ones, the gain making up the rest), through
+// a file as the cap: the goggle's VIDEO > Anti-Flicker applies live. Only with
+// an ar9311-aed that has --banding-file (fpvOS ar9311-camera-control 0006): an
+// older one would refuse the option and not start, so it is asked first.
+#define BANDING_FILE "/run/kestrel-air/banding"
+static int banding_hz;
+static int aed_banding = -1;
+int image_antiflicker_live(void) {
+    if (aed_banding < 0) {
+        char line[256];
+        aed_banding = 0;
+        FILE *f = popen("ar9311-aed --help 2>&1", "r");
+        if (f) {
+            while (fgets(line, sizeof(line), f)) if (strstr(line, "--banding-file")) aed_banding = 1;
+            pclose(f);
+        }
+    }
+    return aed_banding;
+}
 // The camera settings it applies, by the goggle's names, for its info
 // (cam_ctrl): Rotate, the sensor's mirror and flip (camera_set_sensor_angle);
 // EV, the AE's target, over its control socket; White Balance over the AWB
@@ -201,6 +222,19 @@ int image_start(int fps, int angle) {
     puts("camera: source AE/AWB; Rotate, EV, White Balance, Saturation, Contrast, Sharpness and 3D DNR from the goggle");
     return 0;
 }
+int image_set_antiflicker(int hz) {
+    if (hz != 0 && hz != 50 && hz != 60) return -1;
+    if (!image_antiflicker_live()) return -1;
+    pthread_mutex_lock(&controls_lock);
+    if (hz != banding_hz) {
+        banding_hz = hz;
+        if (hz) printf("camera: anti-flicker for %d Hz mains\n", hz); else puts("camera: anti-flicker off");
+        write_num(BANDING_FILE, banding_hz);
+        if (ae > 0) kill(ae, SIGHUP);
+    }
+    pthread_mutex_unlock(&controls_lock);
+    return 0;
+}
 static int start_locked(void) {
     char sensor[128];
     int red, blue;
@@ -216,9 +250,16 @@ static int start_locked(void) {
     // instead (its table goes to 10 ms before any gain, 16.5 ms in the dark).
     // Through the file, which a new cap rewrites (image_set_max_exposure).
     write_cap();
+    // --banding-file likewise, where the AE has it (image_antiflicker_live):
+    // the two NULLs are its place.
     char *a[] = {"ar9311-aed", "--sensor-device", sensor, "--tuning",
         getenv("KA_CAMERA_TUNING"), "--stats", "300", "--control-fd", "3",
-        "--max-exposure-file", CAP_FILE, NULL};
+        "--max-exposure-file", CAP_FILE, NULL, NULL, NULL};
+    if (image_antiflicker_live()) {
+        write_num(BANDING_FILE, banding_hz);
+        a[11] = "--banding-file";
+        a[12] = BANDING_FILE;
+    }
     char *b[] = {"ar9311-awbd", getenv("KA_WB_ORDER"), getenv("KA_WB_RED"), getenv("KA_WB_BLUE"), "--control-fd", "3", NULL};
     if(spawn_controller(&ae,&ae_fd,a) || spawn_controller(&awb,&awb_fd,b) || apply_saved()) {
         pause_locked();return -1;
