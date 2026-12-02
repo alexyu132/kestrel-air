@@ -64,7 +64,7 @@
 
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 static int st_valid;
-static double st_E, st_Tm, st_Tt, st_phi, st_until;
+static double st_E, st_Tm, st_Tt, st_phi, st_until, st_vlen;
 static int64_t st_m;
 static unsigned st_gen;
 static int reframe_req;      // the radio's width changed or its link formed (radio.c)
@@ -91,10 +91,13 @@ static int cmp_d(const void *a, const void *b) {
 }
 
 // The clock: the radio clock at our time t is phi + m Tt + (t - E) Tt/Tm,
-// until `until`.
-static void publish(int valid, double E, double Tm, double Tt, double phi, int64_t m, unsigned gen, double until) {
+// until `until`. vlen is the video part's length, us (measured with the
+// frame; 0: not measured yet).
+static void publish(int valid, double E, double Tm, double Tt, double phi, int64_t m, unsigned gen, double until,
+                    double vlen) {
     pthread_mutex_lock(&mtx);
     st_valid = valid; st_E = E; st_Tm = Tm; st_Tt = Tt; st_phi = phi; st_m = m; st_gen = gen; st_until = until;
+    st_vlen = vlen;
     pthread_mutex_unlock(&mtx);
 }
 
@@ -125,6 +128,7 @@ static void *fc_thread(void *arg) {
     // at its last good step.
     int carried = 0;
     double E_last = 0, Tm_last = 0, Tt_last = 0, phi_last = 0;
+    double vlen = 0;   // the video part's length, us, from the last acquisition
     int64_t m_last = 0;
     // How far the ms readings are from the count, us (checked every 30 s).
     double drift = 0;
@@ -168,8 +172,8 @@ static void *fc_thread(void *arg) {
             const double rate = Tm_last / Tt_last;
             for (int i = -1; i < 6; i++) {
                 const double T = (i < 0 ? Tt_last : fe_frames[i]) * rate;
-                double e, p;
-                if (fe_phase(buf, n, T, &e, &p) == 0 && p > pur) { pur = p; E = e; Tm = T; rc = 0; }
+                double e, p, vl = 0;
+                if (fe_phase(buf, n, T, &e, &p, &vl) == 0 && p > pur) { pur = p; E = e; Tm = T; vlen = vl; rc = 0; }
             }
             if (!rc) printf("frameclock: frame %.3f us of ours (%.2f radio), %d reads %.3f sorted\n", Tm,
                             round(Tm / FE_TICK_US) * FE_TICK_US, n, pur);
@@ -182,7 +186,7 @@ static void *fc_thread(void *arg) {
             while (mono_us() < acq_end && n < MAXR)
                 if (read_state(&buf[n]) == 0) n++;
                 else usleep(10000);
-            rc = fe_acquire(buf, n, &Tm, &E, &pur);
+            rc = fe_acquire(buf, n, &Tm, &E, &pur, &vlen);
             if (rc) {
                 static uint64_t logged;
                 if (mono_us() - logged > 30000000) {
@@ -385,7 +389,7 @@ static void *fc_thread(void *arg) {
                 last_check = t;
             }
             if (aligned && misses == 0) {
-                publish(1, E, Tm, Tt, phi, m, gen, (double)t + 3e6);
+                publish(1, E, Tm, Tt, phi, m, gen, (double)t + 3e6, vlen);
                 carried = 1; E_last = E; Tm_last = Tm; Tt_last = Tt; m_last = m; phi_last = phi;
             }
             // Always: the ground's latency figures (and the screen lock's
@@ -440,4 +444,13 @@ int frameclock_frame(double *period, double *phase, unsigned *gen) {
     *gen = st_gen;
     pthread_mutex_unlock(&mtx);
     return ok ? 0 : -1;
+}
+
+// The TDD frame's video part's length, us, as measured with the frame.
+// 0: not measured yet (no frame found) - N3 holds its trim until it is.
+double frameclock_video_len_us(void) {
+    pthread_mutex_lock(&mtx);
+    double v = st_vlen;
+    pthread_mutex_unlock(&mtx);
+    return v;
 }

@@ -42,23 +42,32 @@ void test_frame_edge(void) {
     for (int f = 0; f < 6; f++) {
         const double T = fe_frames[f] * rate, E0 = 1000000.0 + 777.7 * f;
         const int n = simulate(r, 8192, 2000000, FE_PHASE_US, T, vlen[f], E0);
-        double E = 0, p = 0;
-        CHECK(fe_phase(r, n, T, &E, &p) == 0);
+        double E = 0, p = 0, vl = 0;
+        CHECK(fe_phase(r, n, T, &E, &p, &vl) == 0);
         CHECK(fabs(E - edge_before((double)r[n - 1].t0, T, E0)) < 60);
+        /* The video part's length comes back too (N3's target is its
+         * start): the share of fast reads that saw video, ~100-200 us off
+         * on a quarter second of reads (a bin-count would undercount by
+         * ~20% - empty bins vote for neither side). */
+        CHECK(fabs(vl - vlen[f]) < 300);
+        /* NULL: the length is ignored, the frame still found. */
+        CHECK(fe_phase(r, n, T, &E, &p, NULL) == 0);
         // No other frame of the table sorts these reads.
         for (int g = 0; g < 6; g++) {
             if (g == f) continue;
             double e2, p2;
-            CHECK(fe_phase(r, n, fe_frames[g] * rate, &e2, &p2) != 0);
+            CHECK(fe_phase(r, n, fe_frames[g] * rate, &e2, &p2, NULL) != 0);
         }
     }
     // A search over a second and a half finds the period as well.
     {
         const double T = fe_frames[5] * rate, E0 = 1234567.0;
         const int n = simulate(r, 8192, 3000000, 1500000, T, 1600, E0);
-        double Tm = 0, E = 0, p = 0;
-        CHECK(fe_acquire(r, n, &Tm, &E, &p) == 0);
+        double Tm = 0, E = 0, p = 0, vl = 0;
+        CHECK(fe_acquire(r, n, &Tm, &E, &p, &vl) == 0);
         CHECK(fabs(Tm - T) < 0.1);
         CHECK(fabs(fe_wrap(E - E0, T)) < 40);
+        CHECK(fabs(vl - 1600) < 150);
+        CHECK(fe_acquire(r, n, &Tm, &E, &p, NULL) == 0);
     }
 }

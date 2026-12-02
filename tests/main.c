@@ -16,6 +16,7 @@ int main(void) {
     test_frame_edge();
     test_aptrack();
     test_power();
+    test_n3();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

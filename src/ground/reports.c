@@ -167,9 +167,12 @@ static void send_info(void) {
                             * only the AR9311 build can trim VBLANK, so only
                             * it advertises it. The same for KA_CMD_EARLY_
                             * STRIP_FRAC: only the AR9311 build submits strips
-                            * early, so only it advertises earlyfrac=1. */
+                            * early, so only it advertises earlyfrac=1. And
+                            * for KA_CMD_TDD_PHASE: the same VBLANK trim, so
+                            * only it advertises tddphase=1. */
                            "genlock=1\n"
                            "earlyfrac=1\n"
+                           "tddphase=1\n"
 #endif
                            ,
                            KA_VERSION, os, radio, u.release, stock,

@@ -91,6 +91,11 @@
                                // info (KA_MSG_INFO). See DESIGN.md section 3. 0x47, not
                                // 0x45: upstream's Anti-Flicker took 0x45 (KA_CMD_ANTIFLICKER),
                                // and ours was there first only in our fork.
+#define KA_CMD_TDD_PHASE 0x48  // u8: N3 on (1) or off (0): trim the camera's VBLANK so the
+                               // last strip of a picture leaves the encoder just before a
+                               // TDD video slot opens. An air unit that takes it says
+                               // tddphase=1 in its info (KA_MSG_INFO). 0x48 is the next
+                               // free command (0x40..0x47 are taken).
 
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f

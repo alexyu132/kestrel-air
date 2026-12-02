@@ -14,3 +14,6 @@ int frameclock_ap_us(uint64_t t, uint64_t *ap);
 // its video part ends (radio clock us, modulo the period), and a generation
 // that changes whenever the frame's edges are counted again. 0: known.
 int frameclock_frame(double *period, double *phase, unsigned *gen);
+// The frame's video part's length, us, as measured with the frame. 0: not
+// measured yet - N3 holds its trim until it is.
+double frameclock_video_len_us(void);

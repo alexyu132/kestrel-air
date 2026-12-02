@@ -20,3 +20,12 @@ void frameclock_genlock_set(int32_t err_us);
 
 /* 1: run the loop (default). 0: stop it and restore the base VBLANK. */
 void frameclock_genlock_enable(int on);
+
+/* 1 while the loop currently owns the camera VTS: enabled and an error
+ * fresh within 5 s. N3's thread stands down on this. */
+int frameclock_genlock_driving(void);
+
+/* The VBLANK trim this loop has applied now: -1, 0 or +1 lines. N3 learns
+ * its base only once this is 0, so it never learns a base off genlock's
+ * applied trim. */
+int frameclock_genlock_applied(void);

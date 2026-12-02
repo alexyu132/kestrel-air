@@ -124,8 +124,9 @@ static double fe_refine(const double *x, const uint8_t *v, int nf, double c, dou
 
 // The video part's end nearest the middle of the reads, the period known:
 // from its middle (it is one run) and length - by time, not by reads: they
-// come back faster in some parts than in others.
-static double fe_video_end(const fe_read *r, int n, uint32_t cap, double T) {
+// come back faster in some parts than in others. vlen_out (NULL: ignored)
+// takes the video part's length, us: N3's target is its start.
+static double fe_video_end(const fe_read *r, int n, uint32_t cap, double T, double *vlen_out) {
     const uint64_t base = r[0].t0;
     enum { B = 128 };
     int h[B][2];
@@ -143,14 +144,33 @@ static double fe_video_end(const fe_read *r, int n, uint32_t cap, double T) {
     double mid = atan2(sy, sx) / (2 * M_PI) * T;
     if (mid < 0) mid += T;
     const double vlen = (double)vb / B * T;
+    /* The length for the caller: the share of fast reads that saw video,
+     * not the bin count above. Empty bins vote for neither side, so the
+     * bin count undercounts by ~20% when reads are sparse (a bin or two
+     * of reads each); the share is unbiased - the sampling delay's ramp
+     * into the video part gains exactly what its ramp out of it loses -
+     * and runs ~100-200 us off on a quarter second of reads, ~80 us on
+     * a second and a half. The edge below keeps the bin count: mid +
+     * vlen/2 is what the edge test holds to 60 us. */
+    if (vlen_out) {
+        int nv = 0, nf = 0;
+        for (int i = 0; i < n; i++) {
+            if (r[i].rtt > cap) continue;
+            nf++;
+            if (r[i].video) nv++;
+        }
+        *vlen_out = nf ? (double)nv / nf * T : 0;
+    }
     const double t_mid = ((double)r[0].t0 + (double)r[n - 1].t0) / 2;
     double E = (double)base + mid + vlen / 2;
     return E + floor((t_mid - E) / T + 0.5) * T;
 }
 
 // From reads over a second or more: the frame's period on our clock and the
-// time of a video part's end near the newest read. 0: found.
-static int fe_acquire(const fe_read *r, int n, double *T_out, double *E_out, double *purity_out) {
+// time of a video part's end near the newest read. 0: found. vlen_out (NULL:
+// ignored) takes the video part's length, us.
+static int fe_acquire(const fe_read *r, int n, double *T_out, double *E_out, double *purity_out,
+                      double *vlen_out) {
     if (n < 300) return -1;
     const uint32_t cap = fe_fast_cap(r, n);
     // The period search over the fast reads only (a thousand or so: it runs
@@ -190,7 +210,7 @@ static int fe_acquire(const fe_read *r, int n, double *T_out, double *E_out, dou
     // Then the edge in each quarter of the reads: a line through those gives
     // the period's error (its slope) and the edge (its middle). Twice.
     const double t_mid = ((double)r[0].t0 + (double)r[n - 1].t0) / 2;
-    double E = fe_video_end(r, n, cap, T);
+    double E = fe_video_end(r, n, cap, T, vlen_out);
     for (int pass = 0; pass < 2; pass++) {
         double sx = 0, sy = 0, sxx = 0, sxy = 0;
         int k = 0;
@@ -220,9 +240,11 @@ static const double fe_frames[6] = { 5633.92, 7964.80, 4650.88, 4233.60, 5398.40
 // With the period known (T, on our clock - a frame of the table on a clock
 // whose rate against the radio's is known): the edge near the newest read
 // from reads over a few dozen frames, a quarter of a second, and how well T
-// sorts them. 0: found.
+// sorts them. 0: found. vlen_out (NULL: ignored) takes the video part's
+// length, us.
 #define FE_PHASE_US 250000
-static int fe_phase(const fe_read *r, int n, double T, double *E_out, double *purity_out) {
+static int fe_phase(const fe_read *r, int n, double T, double *E_out, double *purity_out,
+                    double *vlen_out) {
     *purity_out = 0;
     if (n < 60) return -1;
     const uint32_t cap = fe_fast_cap(r, n);
@@ -241,7 +263,7 @@ static int fe_phase(const fe_read *r, int n, double T, double *E_out, double *pu
     free(x);
     *purity_out = p;
     if (p < 0.95) return -2;
-    double E = fe_video_end(r, n, cap, T), s, w;
+    double E = fe_video_end(r, n, cap, T, vlen_out), s, w;
     if (fe_measure(r, n, E, T, &s, &w)) return -4;
     E += s;
     E += floor(((double)r[n - 1].t0 - E) / T) * T;

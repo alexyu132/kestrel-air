@@ -19,6 +19,7 @@
 #include "imu/imu.h"
 #include "app/state.h"
 #include "radio/frameclock.h"
+#include "radio/n3.h"
 #include "video/aptrack.h"
 #include "radio/radio.h"
 #include "kestrel_air.h"
@@ -344,8 +345,10 @@ static void *read_thread(void *arg) {
                 double period = 0, phase = 0; unsigned gen = 0;
                 uint64_t ap = 0;
                 if (frameclock_frame(&period, &phase, &gen) == 0 &&
-                    ap_at(t_got, &ap) == 0)
+                    ap_at(t_got, &ap) == 0) {
                     tstat_phase(ap, period);
+                    frameclock_n3_note_phase(ap, period, gen);
+                }
             }
             h[KA_H_TAG] = KA_TAG;    // the version message is only sent in some states: say it here too
             h[KA_H_PROTO] = KA_PROTOCOL;

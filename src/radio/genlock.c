@@ -21,6 +21,7 @@
 #include "radio/genlock.h"
 
 #include "common/clock.h"
+#include "radio/n3.h"
 #ifdef KA_PLATFORM_AR9311
 #include "backends/ar9311/camera.h"
 #endif
@@ -60,7 +61,15 @@ static void *gl_thread(void *arg)
         pthread_mutex_unlock(&gl_mtx);
 
         uint64_t now = mono_us();
-        if (!enabled || !at || now - at > GL_ERR_TIMEOUT_US) {
+        /* N3 owns the camera VTS while it is enabled: stand down (restore
+         * the base, zero the trim, idle) instead of fighting it. The
+         * ground stops sending genlock errors while N3 is on, so without
+         * this the loop would wait out its 5 s timeout first; with it the
+         * handover restores the true base at once and N3 learns its base
+         * off a clean VBLANK. The restore below only writes when this
+         * loop itself applied a trim, so it cannot clobber N3's. */
+        int n3_on = frameclock_n3_enabled();
+        if (!enabled || !at || now - at > GL_ERR_TIMEOUT_US || n3_on) {
             /* Disengaged: restore the base VBLANK once, then idle. */
             if (gl_applied || gl_base_vblank >= 0) {
                 if (gl_base_vblank >= 0 && gl_applied) {
@@ -163,4 +172,26 @@ void frameclock_genlock_enable(int on)
     pthread_mutex_lock(&gl_mtx);
     gl_enabled = on ? 1 : 0;
     pthread_mutex_unlock(&gl_mtx);
+}
+
+int frameclock_genlock_driving(void)
+{
+    /* Driving means this loop owns the camera VTS: enabled and an error
+     * fresh within 5 s. N3's thread stands down on this: after the ground
+     * stops sending errors (it does, when N3 is on) this lasts at most
+     * the 5 s timeout, so the handover costs at most that. The applied
+     * gate in N3's base-learn is the one that guarantees a clean base;
+     * this one keeps N3 from applying during the handover race. */
+    pthread_mutex_lock(&gl_mtx);
+    int d = gl_enabled && gl_err_at && mono_us() - gl_err_at <= GL_ERR_TIMEOUT_US;
+    pthread_mutex_unlock(&gl_mtx);
+    return d;
+}
+
+int frameclock_genlock_applied(void)
+{
+    pthread_mutex_lock(&gl_mtx);
+    int a = gl_applied;
+    pthread_mutex_unlock(&gl_mtx);
+    return a;
 }
