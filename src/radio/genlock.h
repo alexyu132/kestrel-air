@@ -1,6 +1,6 @@
 /* Genlock: slave the air camera's frame phase/rate to the ground panel's
  * vblank, over the shared radio clock. The ground sends KA_CMD_GENLOCK
- * (0x45) with its phase error in us (+ = the camera's frame starts late);
+ * (0x47) with its phase error in us (+ = the camera's frame starts late);
  * this loop trims the sensor's VBLANK (rate only, never a phase step) to
  * close it. Master is the ground panel; the camera is the slave. See
  * DESIGN.md section 3 (fpv-latency-research/round3/radio).
