@@ -16,7 +16,7 @@
 #define TSTAT 4096
 static struct { int first[TSTAT], last[TSTAT], queue[TSTAT], write[TSTAT], nf, nl, nq; uint64_t t0;
                 int phase[TSTAT]; int nph; double phase_period_us;
-                int strip_out[4][TSTAT]; int ns[4]; } ts;
+                int strip_out[5][TSTAT]; int ns[5]; } ts;
 
 static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 
@@ -42,7 +42,7 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
     int a = (int)(got - pts);
     if (last_slice) { if (ts.nl < TSTAT) ts.last[ts.nl++] = a; }
     else if (ts.nf < TSTAT) ts.first[ts.nf++] = a;
-    if (strip >= 0 && strip <= 3 && ts.ns[strip] < TSTAT)
+    if (strip >= 0 && strip <= 4 && ts.ns[strip] < TSTAT)
         ts.strip_out[strip][ts.ns[strip]++] = a;
     if (ts.nq < TSTAT) { ts.queue[ts.nq] = (int)(start - got); ts.write[ts.nq++] = (int)(end - start); }
     if (!ts.t0) ts.t0 = end;
@@ -54,7 +54,7 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
         tstat_line("capture -> last slice out", ts.last, ts.nl);
         if (ts.ns[0] || ts.ns[1]) {
             char name[40];
-            for (int k = 0; k < 4; k++) {
+            for (int k = 0; k < 5; k++) {
                 if (!ts.ns[k]) continue;
                 snprintf(name, sizeof(name), "capture -> strip %d out", k);
                 tstat_line(name, ts.strip_out[k], ts.ns[k]);

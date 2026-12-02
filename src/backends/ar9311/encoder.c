@@ -50,14 +50,14 @@ static int capture_running;
 // before its bottom is encoded: the WAVE5 hands a picture's bitstream out
 // only at its end (0.9 ms + 6.3 us a row on the bench), slices or not. The
 // ground joins the strips again and shows a picture once all of them are in.
-#define STRIPS_MAX 4
+#define STRIPS_MAX 5
 struct strip {
     int fd, output_running, encoder_running;
     unsigned y, h;                       // its rows of the picture
     struct coded_buffer coded[BUFFERS];
 };
-static struct strip strip[STRIPS_MAX] = {{.fd = -1}, {.fd = -1}, {.fd = -1}, {.fd = -1}};
-static int nstrips = 1;                  // encoders now: 1 (whole pictures), or 2-4 strips
+static struct strip strip[STRIPS_MAX] = {{.fd = -1}, {.fd = -1}, {.fd = -1}, {.fd = -1}, {.fd = -1}};
+static int nstrips = 1;                  // encoders now: 1 (whole pictures), or 2-5 strips
 // The columns coded, from a wider capture: the P1's 720p rows are 1920 wide
 // (fpvOS sc231ai), of which its centre 1280 are the picture. crop_x: the
 // luma bytes from a line's start (half that in chroma), a 64-byte multiple.
@@ -454,7 +454,8 @@ int venc_create(int kbps) {
 	// more where they do not divide - 5, 4, 4 and 4 rows at 1080p (the last
 	// 248 lines), 6, 6 and 5, or 9 and 8 - each joined to the next on a CTU
 	// row and coded strip_ov rows past each of its joins: 0-336, 304-592,
-	// 560-848 and 816-1080 at 4.
+	// 560-848 and 816-1080 at 4; 0-272, 240-528, 496-720, 688-912 and
+	// 880-1080 at 5 (4, 4, 3, 3, 3 CTU rows).
 	{
 		const unsigned rows = (f->height + 63) / 64;
 		nstrips = strips_wanted > 1 ? strips_wanted : 1;
