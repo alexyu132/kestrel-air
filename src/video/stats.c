@@ -1,4 +1,9 @@
-// --bb-verbose timing of the video path, printed every 5 s.
+// Per-stage timing of the video path, printed every 5 s (always on: a few
+// lines per 5 s, cheap - it is what the ground's TDD-phase decision and the
+// latency work read). capture (MPP PTS, CLOCK_MONOTONIC) -> out of the
+// encoder -> the sender picks it up -> the radio has taken it (write
+// acknowledged). Per-event radio/encoder chatter stays behind --bb-verbose
+// (video_verbose in encoder.c and video.c).
 #include "video/stats.h"
 
 #include <stdio.h>
@@ -28,7 +33,7 @@ static void tstat_line(const char *name, int *v, int n) {
 }
 
 void tstat_phase(uint64_t ap_us, double frame_period_us) {
-    if (!video_verbose || frame_period_us <= 0) return;
+    if (frame_period_us <= 0) return;
     // Phase is only comparable within one frame period; a period change
     // (link re-formed) restarts the series rather than mixing phases.
     if (ts.phase_period_us && ts.phase_period_us != frame_period_us) ts.nph = 0;
@@ -38,7 +43,6 @@ void tstat_phase(uint64_t ap_us, double frame_period_us) {
 }
 
 void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int last_slice, int strip) {
-    if (!video_verbose) return;
     int a = (int)(got - pts);
     if (last_slice) { if (ts.nl < TSTAT) ts.last[ts.nl++] = a; }
     else if (ts.nf < TSTAT) ts.first[ts.nf++] = a;
