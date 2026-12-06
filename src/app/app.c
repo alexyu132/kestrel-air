@@ -1,6 +1,8 @@
 // The stock-compatible air runtime: brings up the camera pipeline, then the
 // radio, video, ground messages and flight controller link, in the order
-// the stock air app does, and runs until asked to stop.
+// the stock air app does, and runs until asked to stop. Ours: the board (the
+// pairing key, the LEDs) comes first, and a camera that fails leaves the unit
+// running without video, the radio up to pair, the camera retried.
 
 #include "app/app.h"
 #include "video/video.h"
@@ -44,6 +46,10 @@ static void ready(int available) {
 
 static int flying(void) { return fc_flying(); }
 
+// The radio's hooks into the encoder, which exists only with a camera.
+static void set_bitrate(int kbps) { if (!atomic_load(&shared.camera_failed)) video_set_bitrate(kbps); }
+static int tgt_fps(void) { return atomic_load(&shared.camera_failed) ? 0 : video_tgt_fps(); }
+
 // /tmp/devinfo2.txt, as stock writes it once the sensor has answered.
 static void sensor_devinfo(void) {
     char cmd[80];
@@ -56,6 +62,31 @@ static void sensor_devinfo(void) {
 // 864p120 (1536x864 at 120, KA_FEAT_864P120) and 864p144 (at 144, the info's
 // 864p144=1) where the camera has them.
 void app_ch0_remap(int *w, int *h, int *fps) { platform_format(w, h, fps); }
+
+// VI/ISP/VPSS with the sensor turned as configured, the tuning bin and the
+// image settings; the encoder waits for the ground. Torn down again if any of
+// it fails, so it can be tried again.
+#define CAMERA_RETRY_S 30
+static int camera_up(int w, int h, int f, int sf, int angle) {
+    camera_set_sensor_angle(angle);
+    camera_set_low_delay_lines(video_low_delay_lines());
+    if (camera_pipeline_create(0, w, h, (char)sf, 0)) {
+        fprintf(stderr, "app: camera pipeline failed\n");
+        camera_pipeline_destroy();
+        camera_system_deinit();
+        return -1;
+    }
+    sensor_devinfo();
+    video_set_format(w, h, f, sf);
+    if (image_start(sf, angle)) {
+        camera_pipeline_destroy();
+        camera_system_deinit();
+        return -1;
+    }
+    image_apply_all();
+    platform_record_init();
+    return 0;
+}
 
 // The sensor's mode for a rate: its 60 and 50 fps modes (both sensors have 50, 60 and 100) when asked for
 // exactly those, its 100 fps mode otherwise (the encoder drops the rest). Ours: 120, a window,
@@ -133,6 +164,39 @@ int app_fallback_1080(const char *why) {
     return r;
 }
 
+// One camera bring-up at boot or on the retry below. Ours with the binned
+// mode: a 960x540@60 that cannot be made falls back to 1080p60 here, once,
+// stored - and w/h/f/sf say 1080p60 from then on, so the 30 s retry tries
+// 1080p60 alone and never re-asks for the 540p the fallback just gave up
+// on (a driver reload every 30 s, and a mode the stored config no longer
+// names if it ever came up). The fallback's pipeline is already up when
+// it succeeds; what camera_up would have done after its own is finished
+// here. Ground and video are not started yet on either path, so nothing
+// else can ask for a mode while this runs.
+static int camera_try(int *w, int *h, int *f, int *sf, int angle, const char *why) {
+    if (!camera_up(*w, *h, *f, *sf, angle)) return 0;
+#ifdef KA_PLATFORM_AR9311
+    if (*w == 960 && *h == 540) {
+        int r = app_fallback_1080(why);
+        *w = 1920; *h = 1080; *f = 60; *sf = platform_sensor_fps(60);
+        if (r) return -1;
+        sensor_devinfo();
+        video_set_format(*w, *h, *f, *sf);
+        if (image_start(*sf, angle)) {
+            camera_pipeline_destroy();
+            camera_system_deinit();
+            return -1;
+        }
+        image_apply_all();
+        platform_record_init();
+        return 0;
+    }
+#else
+    (void)why;
+#endif
+    return -1;
+}
+
 int app_run(volatile sig_atomic_t *keep_running) {
     printf("app: kestrel-air %s\n", KA_VERSION);
     settings_log();
@@ -156,35 +220,16 @@ int app_run(volatile sig_atomic_t *keep_running) {
     if (platform_fixed_format()) { cfg_set("ch0_width", w); cfg_set("ch0_height", h); cfg_set("ch0_fps", f); }
     int sf = platform_sensor_fps(f);
 
-    // VI/ISP/VPSS with the sensor turned as configured, the
-    // tuning bin and the image settings. The encoder waits for the ground.
-    camera_set_sensor_angle(angle);
-    camera_set_low_delay_lines(video_low_delay_lines());
-    if (camera_pipeline_create(0, w, h, (char)sf, 0)) {
-#ifdef KA_PLATFORM_AR9311
-        // A stored binned 960x540@60 the pipeline cannot be made in: the
-        // fallback stores 1080p60, so the next boot starts there too
-        // instead of failing in 540p again. Only its failure is fatal,
-        // as any other mode's is.
-        if (w == 960 && h == 540 && !app_fallback_1080("pipeline at boot")) {
-            w = 1920; h = 1080; f = 60; sf = platform_sensor_fps(f);
-        } else
-#endif
-        {
-            fprintf(stderr, "app: camera pipeline failed\n");
-            return 1;
-        }
-    }
-    sensor_devinfo();
-    video_set_format(w, h, f, sf);
-    if (image_start(sf, angle)) {
-        camera_pipeline_destroy();
-        camera_system_deinit();
-        return 1;
-    }
-    image_apply_all();
+    // Ours: the key, the LEDs and the debug port before anything that can
+    // fail, so the unit pairs and shows what is wrong whatever comes next.
+    board_start();
 
-    platform_record_init();
+    int camera = camera_try(&w, &h, &f, &sf, angle, "camera at boot") == 0;
+    if (!camera) {
+        atomic_store(&shared.camera_failed, 1);
+        fprintf(stderr, "app: camera failed: no video; the radio and the pair key still run, the camera tried again every %d s\n",
+                CAMERA_RETRY_S);
+    }
 
     // Ours, not stock's: wake the IMU. Without it the video simply carries no SEI.
     // IMU data (--imu), from where this board has it: the camera's own IMU (cam-imu, the
@@ -204,27 +249,43 @@ int app_run(volatile sig_atomic_t *keep_running) {
     }
 
     // The radio. A radio that will not come up leaves the unit running,
-    // with the LEDs saying so, as stock does.
-    radio_hooks hooks = { video_set_bitrate, video_tgt_fps, flying };
+    // with the LEDs saying so, as stock does. Video and the ground's messages
+    // wait for a camera.
+    radio_hooks hooks = { set_bitrate, tgt_fps, flying };
     if (radio_start(&hooks)) {
         fprintf(stderr, "app: radio setup failed\n");
         radio_init_failed = 1;
-    } else {
+    } else if (camera) {
         video_start();
         ground_start();
     }
     if (platform_fc_device()) fc_start(platform_fc_device());
-    board_start();
-    if (!radio_init_failed) ready(1);
+    if (!radio_init_failed && camera) ready(1);
 
-    while (*keep_running) usleep(100000);
+    for (int waited = 0; *keep_running; waited++) {
+        usleep(100000);
+        // Without a camera: try it again now and then, never while pairing.
+        if (camera || waited < CAMERA_RETRY_S * 10 || board_pairing()) continue;
+        waited = 0;
+        if (camera_try(&w, &h, &f, &sf, angle, "camera retry")) continue;
+        camera = 1;
+        atomic_store(&shared.camera_failed, 0);
+        puts("app: camera up");
+        if (!radio_init_failed) {
+            video_start();
+            ground_start();
+            ready(1);
+        }
+    }
 
     ready(0);
     printf("app: stop streaming\n");
-    video_stop();
+    if (camera) video_stop();
     imu_stop();
-    image_pause();
-    camera_pipeline_destroy();
-    camera_system_deinit();
+    if (camera) {
+        image_pause();
+        camera_pipeline_destroy();
+        camera_system_deinit();
+    }
     return 0;
 }

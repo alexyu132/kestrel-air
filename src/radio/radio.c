@@ -689,5 +689,6 @@ int radio_start(const radio_hooks *hk) {
     pthread_detach(t);
     pthread_create(&t, NULL, r_adc_thread, NULL);
     pthread_detach(t);
+    atomic_store(&shared.radio_up, 1);
     return 0;
 }

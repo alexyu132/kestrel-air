@@ -6,11 +6,15 @@
 //   on 127.0.0.1:6444 (and keeps timing). MSP 190 and debug command 0x86 ask
 //   for pairing too, through a flag this thread services.
 // - LEDs: red gpio63, green gpio8, a 100 ms state machine: radio init failed,
-//   SoC over 90 C, pairing, no link, encoder stalled, all well.
+//   SoC over 90 C, pairing, no camera (ours), no link, encoder stalled, all well.
 // - Debug commands on UDP 4486 (the subset that does something here).
 //
 // The platform backend owns key/LED access. P1 uses Linux input and LED
 // classes; it pairs on release and has no legacy long-hold upgrade action.
+//
+// Ours: app_run starts all of it before the camera, and a camera that fails
+// does not end the app, so the key pairs whatever the camera does (a P1 Air
+// whose sensor our driver does not know: the key did nothing at all).
 
 #include "unit/board.h"
 #include "platform/platform.h"
@@ -78,6 +82,8 @@ static void *led_thread(void *arg) {
             }
         } else if (pairing) {                  // solid red
             led(1, 0);
+        } else if (atomic_load(&shared.camera_failed)) {   // ours: red blinking 500 ms
+            if (++T >= 5) { T = 0; led(TG, 0); TG ^= 1; }
         } else if (down) {                     // green blinking 200 ms
             if (++T >= 2) { T = 0; led(0, TG); TG ^= 1; }
         } else if (stalled) {                  // green blinking 1 s
@@ -90,6 +96,8 @@ static void *led_thread(void *arg) {
 }
 
 // ---- pairing --------------------------------------------------------------
+
+int board_pairing(void) { return pairing; }
 
 void board_trigger_pairing(void) {
     puts("board: pairing asked for by the flight controller");
@@ -116,6 +124,12 @@ static void save_peer_mac(const uint8_t m[4]) {
 
 static void do_match(void) {
     uint8_t mac[4];
+    // The board starts before the radio (app_run): a press while the radio is
+    // still coming up, or after it failed, has nothing to pair with.
+    if (!atomic_load(&shared.radio_up)) {
+        puts(radio_init_failed ? "board: no radio, cannot pair" : "board: the radio is not up yet, press again in a moment");
+        return;
+    }
     pairing = 1;
     int r = radio_match(30000, mac);
     pairing = 0;
