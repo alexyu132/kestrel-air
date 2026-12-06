@@ -1,6 +1,7 @@
 // Source AE/AWB services shipped by fpvOS. They are owned by this capture
 // session, started after warm-up, and stopped before capture is torn down.
 #include "camera/image.h"
+#include "camera/pipeline.h"
 #include "app/config.h"
 #include "backends/ar9311/camera.h"
 #include "backends/ar9311/wb.h"
@@ -239,7 +240,7 @@ static int start_locked(void) {
     char sensor[128];
     int red, blue;
     if (ae || awb) return ae_fd>=0 && awb_fd>=0 ? 0 : -1;
-    if (ar9311_node("sc231ai", sensor, sizeof(sensor)) ||
+    if (ar9311_node(camera_sensor_name(), sensor, sizeof(sensor)) ||
         gain("KA_WB_RED", &red) || gain("KA_WB_BLUE", &blue)) return -1;
     FILE *f = fopen("/sys/kernel/debug/ar-isp/white_balance", "w");
     if (!f) return -1;

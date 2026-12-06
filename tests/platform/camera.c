@@ -3,6 +3,7 @@
 #include <assert.h>
 #include "../../src/backends/ar9311/image.c"
 int ar9311_node(const char *name,char *path,size_t size){(void)name;(void)path;(void)size;return -1;}
+const char *camera_sensor_name(void){return "sc231ai";}
 int ar9311_sensor_timing(uint32_t *line,uint32_t *rows,uint32_t *exposure){(void)line;(void)rows;(void)exposure;return -1;}
 int ar9311_side_qp;
 // A tuning file with the P1's AWB reference points (tests/platform/wb.c).

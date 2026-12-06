@@ -15,6 +15,18 @@
 
 static int capture_w = 1920, capture_h = 1080;   // the mode the pipeline was made for
 
+// The sensor the launcher found (KA_SENSOR, its driver's name): the P1 Air has
+// an SC231AI (fpvOS sc231ai) or an NT99235 (ml-kernel nt99235) behind one
+// device tree node. Its subdevice is named after its driver, "<driver> <bus>".
+const char *camera_sensor_name(void) {
+    static const char *name;
+    if (!name) {
+        const char *e = getenv("KA_SENSOR");
+        name = e && *e && !strchr(e, '/') ? e : "sc231ai";
+    }
+    return name;
+}
+
 int ar9311_node(const char *name, char *path, size_t size) {
     DIR *d = opendir("/sys/class/video4linux");
     struct dirent *e;
@@ -27,7 +39,8 @@ int ar9311_node(const char *name, char *path, size_t size) {
         if (!f) continue;
         if (fgets(v, sizeof(v), f)) {
             v[strcspn(v, "\r\n")] = 0;
-            if (!strcmp(v, name) || (!strcmp(name, "sc231ai") && !strncmp(v, "sc231ai ", 8))) {
+            size_t len = strlen(name);
+            if (!strcmp(v, name) || (!strcmp(name, camera_sensor_name()) && !strncmp(v, name, len) && v[len] == ' ')) {
                 if (snprintf(path, size, "/dev/%s", e->d_name) >= (int)size) n = 2;
                 else n++;
             }
@@ -38,7 +51,7 @@ int ar9311_node(const char *name, char *path, size_t size) {
     if (n != 1) fprintf(stderr, "camera: expected one %s node, found %d\n", name, n);
     return n == 1 ? 0 : -1;
 }
-int camera_sensor_probe(void) { char p[128]; return ar9311_node("sc231ai", p, sizeof(p)); }
+int camera_sensor_probe(void) { char p[128]; return ar9311_node(camera_sensor_name(), p, sizeof(p)); }
 
 // The sensor's mode is chosen when its driver loads (fpvOS sc231ai's mode
 // parameter): the capture chain behind it is brought up once and never torn
@@ -47,11 +60,18 @@ int camera_sensor_probe(void) { char p[128]; return ar9311_node("sc231ai", p, si
 // the AE and AWB services paused, as app_set_sensor_res does first. The
 // ISP's image settings are module and debugfs state: set again after.
 static char loaded_mode[16];
+// A driver without a mode parameter (nt99235) has one mode here: 1080p60.
 static int sensor_mode(char *mode, size_t size) {
-    FILE *f = fopen("/sys/module/sc231ai/parameters/mode", "r");
+    char path[96];
+    snprintf(path, sizeof(path), "/sys/module/%s/parameters/mode", camera_sensor_name());
+    FILE *f = fopen(path, "r");
     int ok = f && fgets(mode, (int)size, f);
     if (f) fclose(f);
     if (ok) mode[strcspn(mode, "\r\n")] = 0;
+    if (!f) {
+        snprintf(path, sizeof(path), "/sys/module/%s", camera_sensor_name());
+        if (access(path, F_OK) == 0) { snprintf(mode, size, "1080p60"); ok = 1; }
+    }
     return ok ? 0 : -1;
 }
 int camera_pipeline_create(char sensor, short w, short h, char rate, int slices) {
@@ -84,7 +104,7 @@ void camera_system_deinit(void) { }
 // too. Its Bayer phase stays in all four (bench 2026-11-04).
 void camera_set_sensor_angle(int angle) {
     char path[128];
-    if (ar9311_node("sc231ai", path, sizeof(path))) return;
+    if (ar9311_node(camera_sensor_name(), path, sizeof(path))) return;
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) { perror(path); return; }
     struct v4l2_ext_control c[2] = {
@@ -92,14 +112,14 @@ void camera_set_sensor_angle(int angle) {
     };
     struct v4l2_ext_controls cs = { .which = V4L2_CTRL_WHICH_CUR_VAL, .count = 2, .controls = c };
     if (ioctl(fd, VIDIOC_S_EXT_CTRLS, &cs)) {
-        if (angle) perror("camera: rotation (sensor flip controls)");
+        if (angle) fprintf(stderr, "camera: rotation: %s has no mirror and flip controls here (%m)\n",
+                           camera_sensor_name());
     } else {
         printf("camera: sensor at %d degrees\n", angle ? 180 : 0);
     }
     close(fd);
 }
 void camera_set_low_delay_lines(int lines) { (void)lines; }
-const char *camera_sensor_name(void) { return "sc231ai"; }
 int camera_sensor_type(void) { return 0; } // No verified stock protocol sensor ID
 int camera_sensor_angle_tuning(void) { return 0; }
 void camera_capture_size(int *w, int *h) { *w = capture_w; *h = capture_h; }
@@ -112,7 +132,11 @@ int camera_has_864p144(void) { return 0; }
 // and the info sent then would take the 720p modes off the goggle's menu.
 int camera_has_720p90(void) {
     static int seen;
-    if (!seen) seen = access("/sys/module/sc231ai/parameters/mode", F_OK) == 0;
+    if (!seen) {
+        char path[96];
+        snprintf(path, sizeof(path), "/sys/module/%s/parameters/mode", camera_sensor_name());
+        seen = access(path, F_OK) == 0;
+    }
     return seen;
 }
 // 540p60: the whole array 2x2-binned, 960x540 at 60 (fpvOS sc231ai). The
@@ -124,12 +148,16 @@ int camera_has_720p90(void) {
 // unloads the driver for a moment, and the info sent then would take the
 // mode off the goggle's menu. Not seen is not latched - the drivers may
 // not be loaded yet - so a driver without the mode is asked again at each
-// info, an open and a few ioctls, as the readout below already is.
+// info, an open and a few ioctls, as the readout below already is. Ours
+// with KA_SENSOR: the binned mode is fpvOS sc231ai's alone - a sensor
+// without a mode parameter (nt99235) runs 1080p60 alone and is never
+// offered 540p, whatever its driver enumerates.
 int camera_has_540p60(void) {
     static int seen;
     if (seen) return 1;
+    if (strcmp(camera_sensor_name(), "sc231ai")) return 0;
     char path[128];
-    if (ar9311_node("sc231ai", path, sizeof(path))) return 0;
+    if (ar9311_node(camera_sensor_name(), path, sizeof(path))) return 0;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     struct v4l2_subdev_mbus_code_enum code = {
@@ -173,7 +201,7 @@ static uint32_t frame_rows;    // rows, as last read (with frame_lines)
 
 int ar9311_sensor_timing(uint32_t *line_ps, uint32_t *rows, uint32_t *exposure_lines) {
     char path[128];
-    if (ar9311_node("sc231ai", path, sizeof(path))) return -1;
+    if (ar9311_node(camera_sensor_name(), path, sizeof(path))) return -1;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct v4l2_subdev_format f = { .which = V4L2_SUBDEV_FORMAT_ACTIVE, .pad = 0 };
@@ -204,10 +232,12 @@ int ar9311_sensor_vblank(void)
 // Set the sensor's vertical blanking, in lines. The genlock actuator:
 // one line is ~14.6 us of frame period at 1080p60. Returns 0 or -1.
 // UNVERIFIED: whether the sc231ai driver takes this while streaming.
+// Ours with KA_SENSOR: the sensor the launcher found, as the timing read
+// above; a driver without the control refuses and the caller logs it.
 int ar9311_sensor_set_vblank(int vblank)
 {
     char path[128];
-    if (vblank < 0 || ar9311_node("sc231ai", path, sizeof(path))) { return -1; }
+    if (vblank < 0 || ar9311_node(camera_sensor_name(), path, sizeof(path))) { return -1; }
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) { return -1; }
     struct v4l2_ext_control c = { .id = V4L2_CID_VBLANK, .value = vblank };
