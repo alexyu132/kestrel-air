@@ -161,6 +161,11 @@ static void send_info(void) {
         len = 1 + snprintf(m + 1, sizeof(m) - 1,
                            "app=kestrel-air\nver=%s\nos=%s\nradio=%s\nkernel=%s\nstock=%s\n"
                            "board=%d\nmodel=%s\nsensor=%s\nhw=0x%02x\nradiofw=%s\n"
+                           /* Ring Cap (KA_CMD_RING_CAP) is in the shared
+                            * video path, both backends: always advertised.
+                            * It starts off; only the ground's saved
+                            * setting turns it on. */
+                           "ringcap=1\n"
 #ifdef KA_PLATFORM_AR9311
                            /* The ground only sends KA_CMD_GENLOCK to an air
                             * unit whose info says genlock=1 (DESIGN.md §3.2);

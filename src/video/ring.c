@@ -22,6 +22,17 @@ static volatile int sender_busy, flushing;
 
 int ring_count(void) { return (qt - qh + QMAX) % QMAX; }
 
+// The oldest queued packet's t_got without taking it (Ring Cap's head age,
+// video/ringcap.h): 1 with it set, 0 where the ring is empty. The packet
+// the sender is on still counts: it is the head until ring_release.
+int ring_head_t_got(uint64_t *t_got) {
+    pthread_mutex_lock(&rmtx);
+    int ok = ring_count() > 0;
+    if (ok) *t_got = q[qh].t_got;
+    pthread_mutex_unlock(&rmtx);
+    return ok;
+}
+
 // Room for a packet of up to n bytes, contiguous; NULL if there is none.
 uint8_t *ring_reserve(uint32_t n) {
     pthread_mutex_lock(&rmtx);

@@ -27,6 +27,11 @@ int  video_low_delay_lines(void);        // for camera_set_low_delay_lines
 void video_set_strips(int n);
 void video_set_early_strip_frac(int frac);   // KA_CMD_EARLY_STRIP_FRAC: the early-strip fraction,
 // per mille (0: off, else 550..850); a change takes effect at the next picture
+void video_set_ring_cap(int ms);   // KA_CMD_RING_CAP: the packet ring's age cap, ms
+// (0: off, today's depth-only bound; else 4 or 8); live, from the next slice
+int  video_ring_cap_ms(void);      // the cap now, for the 5 s timing lines
+int  video_send_window(void);      // unacknowledged video writes allowed: --bb-window,
+// raised to 4 while Ring Cap is on (write_nowait under the same toggle)
 void video_strips_link(int up);          // the link lost / found: strips the next ground's to ask for
 void video_strips_kestrel_ground(void);  // a kestrel-gnd's command came: time for its strips ask
 void video_strips(int *now, int *max);

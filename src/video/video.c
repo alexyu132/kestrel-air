@@ -14,6 +14,7 @@
 #include "video/video.h"
 #include "video/internal.h"
 #include "video/ring.h"
+#include "video/ringcap.h"
 #include "video/stats.h"
 #include "camera/image.h"
 #include "imu/imu.h"
@@ -55,16 +56,108 @@ volatile int venc_running, venc_kbps, venc_fps;
 volatile int venc_recreate;      // ours: tune_poll asks the read loop for a new channel
 int roi_cache[4] = { -1, -1, -1, -1 };
 volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
-volatile int busy;               // bit1 local backlog, bit2 link down.
-                                 // RMW'd from the read thread (cache_monitor),
-                                 // the radio thread (video_link) and read by the
-                                 // drop thread: update it only with the
-                                 // __atomic_* builtins below, never plain |= / &=.
+volatile int busy;               // bit1 local backlog, bit2 link down,
+                                 // bit3 Ring Cap's pause (BUSY_RING_CAP).
+                                 // RMW'd from the read thread (cache_monitor,
+                                 // ring_cap_poll), the radio thread (video_link)
+                                 // and read by the drop thread: update it only
+                                 // with the __atomic_* builtins below, never
+                                 // plain |= / &=.
 static volatile int send_enabled = 1;
 volatile int cmd_req, cmd_enable;   // send start / stop, taken by the read thread
 uint16_t fc_bitmap = 0xffff;     // flow-control bitmap
 static int fps_coef = 10;
 
+
+// ---- Ring Cap (KA_CMD_RING_CAP, video/ringcap.h) ---------------------------
+// Off (0) is today exactly: ring_cap_poll returns on the one volatile read,
+// the send thread never drops a stale picture, and the write window is
+// --bb-window's. The cap starts off at every start; only the ground's
+// command turns it on, and only where its info said ringcap=1.
+static volatile int ring_cap_ms;
+static ringcap_state ringcap;              // the read thread's alone
+volatile unsigned ringcap_pauses, ringcap_pause_ms;
+volatile unsigned ringcap_stale_pics, ringcap_stale_slices;
+volatile unsigned ringcap_dropped_capture;
+// The chip TX queue's bytes, sampled by the send thread while the cap is on
+// (radio_ringbuf_left is a radio round trip: at most every 4 ms, and never
+// with the cap off, so off costs no extra radio traffic).
+static volatile int chip_bytes = -1;
+static volatile uint64_t chip_sample_us;
+
+void video_set_ring_cap(int ms) {
+    ms = ms <= 0 ? 0 : ms > 25 ? 25 : ms;
+    if (ms != ring_cap_ms) {
+        if (ms) printf("video: ring cap %d ms\n", ms);
+        else puts("video: ring cap off");
+    }
+    ring_cap_ms = ms;
+}
+int video_ring_cap_ms(void) { return ring_cap_ms; }
+
+// write_nowait under the same toggle: with the cap on, up to four writes
+// may be unacknowledged, so the drain rate rises exactly when the ring is
+// backed up (bbc_write_async is synchronous in ar_libre for now, so today
+// this changes nothing on the wire; the window is wired for when it
+// pipelines). --bb-window above that still wins, cap or not.
+int video_send_window(void) {
+    return video_window > 1 ? video_window : ring_cap_ms > 0 ? 4 : 1;
+}
+
+// The cap's evaluation, on the read thread beside cache_monitor (once per
+// slice out of the encoder). A pause is applied at once here, not left to
+// the drop thread's 10 ms poll: the busy bit is set first so the drop
+// thread holds the same state (its local enabled flag can lag a direct
+// toggle, but it only ever drives the input towards what busy says, so
+// the two converge), then venc_input_enable under venc_mtx, as the drop
+// thread calls it. A resume enables directly only where nothing else
+// holds the input paused.
+static void ring_cap_poll(void) {
+    int cap = ring_cap_ms;
+    if (!cap && !ringcap.paused) return;   // off, and holding nothing: today
+    uint64_t now = mono_us();
+    uint64_t head_t = 0;
+    int64_t head_age = ring_head_t_got(&head_t) && now > head_t
+                           ? (int64_t)(now - head_t) : -1;
+    int chip = chip_bytes;
+    uint64_t chip_age = chip >= 0 && now - chip_sample_us < 50000
+                            ? ringcap_chip_age_us(chip, radio_tgt_bitrate(), fps) : 0;
+    int act = ringcap_eval(&ringcap, cap, head_age, ring_count(), chip_age, now);
+    if (!act) return;
+    static uint64_t last_log_us;
+    int log_it = now - last_log_us >= 1000000;   // trip lines at most 1/s
+    if (act & RINGCAP_PAUSE) {
+        __atomic_or_fetch(&busy, BUSY_RING_CAP, __ATOMIC_RELAXED);
+        if (venc_running) {
+            pthread_mutex_lock(&venc_mtx);
+            if (venc_running) venc_input_enable(0);
+            pthread_mutex_unlock(&venc_mtx);
+        }
+        __atomic_add_fetch(&ringcap_pauses, 1, __ATOMIC_RELAXED);
+        if (log_it) {
+            last_log_us = now;
+            printf("video: ring cap %d ms: input paused, head %.1f ms, chip %.1f ms, depth %d\n",
+                   cap, head_age > 0 ? head_age / 1000.0 : 0.0, chip_age / 1000.0,
+                   ring_count());
+        }
+        if (act & RINGCAP_VENC_DOWN) venc_down(6);
+    }
+    if (act & RINGCAP_RESUME) {
+        uint64_t held_ms = (now - ringcap.pause_since_us) / 1000;
+        __atomic_add_fetch(&ringcap_pause_ms, (unsigned)held_ms, __ATOMIC_RELAXED);
+        int rest = __atomic_and_fetch(&busy, ~BUSY_RING_CAP, __ATOMIC_RELAXED);
+        if (!rest && left_frames < 6 && venc_running) {
+            pthread_mutex_lock(&venc_mtx);
+            if (venc_running) venc_input_enable(1);
+            pthread_mutex_unlock(&venc_mtx);
+        }
+        if (log_it) {
+            last_log_us = now;
+            printf("video: ring cap: input resumed after %llu ms, depth %d\n",
+                   (unsigned long long)held_ms, ring_count());
+        }
+    }
+}
 
 // The local backlog marks the send path
 // busy (the drop thread then pauses the encoder) or trims the bitrate.
@@ -264,11 +357,19 @@ static void *read_thread(void *arg) {
             cnt = 0;
         }
 
+        // Ring Cap first: it needs no packet room, and a full ring (the
+        // reserve below failing) is exactly when its pause must trip.
+        ring_cap_poll();
         if (!pkt && !(pkt = ring_reserve(PKT_MAX))) { usleep(2000); continue; }
         cache_monitor();
         vframe f = {0};
         uint8_t *payload = pkt + HDR + EXT;
-        int r = stream_get(payload + stash_len, PKT_MAX - HDR - EXT - 4 - stash_len, &f, 50);
+        // While Ring Cap holds the input paused, wake often to re-evaluate
+        // the resume: at the usual 50 ms the ring could sit drained with
+        // the encoder still stopped. Unpaused (and always, cap off) the
+        // wait is today's 50 ms.
+        int r = stream_get(payload + stash_len, PKT_MAX - HDR - EXT - 4 - stash_len, &f,
+                           ringcap.paused ? 2 : 50);
         uint64_t t_got = mono_us();
         if (r < 1) {
             shared.venc_get_fail++;
@@ -403,12 +504,12 @@ static void *read_thread(void *arg) {
 
 // ---- sending ---------------------------------------------------------------
 
-// With --bb-window above 1: send without waiting for this packet's
-// acknowledgement (the radio acknowledges in order; only the window
-// limit makes us wait).
+// With a send window above 1 (--bb-window, or Ring Cap on): send without
+// waiting for this packet's acknowledgement (the radio acknowledges in
+// order; only the window limit makes us wait).
 static int stream_send_async(uint8_t *p, uint32_t n) {
     if (!radio_connected()) return -1;
-    return bbc_write_async(&radio_video, p, n, video_window, 1500) == 0 ? (int)n : -1;
+    return bbc_write_async(&radio_video, p, n, video_send_window(), 1500) == 0 ? (int)n : -1;
 }
 
 static int stream_send(uint8_t *p, uint32_t n) {
@@ -433,6 +534,8 @@ static void *send_thread(void *arg) {
         dump_fd = open(env_str("KA_DUMP"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         dump_left = (uint32_t)env_int("KA_DUMP_KB", 8192) * 1024u;
     }
+    int drop_seq = -1;   // Ring Cap's backstop: this picture goes whole
+    uint64_t last_chip_us = 0, last_stale_log_us = 0;
     for (;;) {
         uint32_t n;
         uint64_t t_got;
@@ -441,6 +544,57 @@ static void *send_thread(void *arg) {
         uint8_t *h = p + 4;
         uint32_t len;
         memcpy(&len, h + 4, 4);
+
+        // Ring Cap's backstop (video/ringcap.h): a head slice over 25 ms
+        // old drops its whole picture by sequence number, the slices of it
+        // still queued and any that arrive after (the ring is FIFO and a
+        // picture's slices are contiguous, so the mark clears at the next
+        // picture). Keyframes are exempt: one re-syncs every strip's
+        // decoder, and dropping it costs more than its staleness. Cap off,
+        // none of this runs and nothing is dropped.
+        int cap = ring_cap_ms;
+        if (cap > 0) {
+            uint16_t pic;
+            memcpy(&pic, h + KA_H_PIC, 2);
+            uint64_t now_us = mono_us();
+            uint64_t age = now_us > t_got ? now_us - t_got : 0;
+            if ((int)pic == drop_seq) {
+                __atomic_add_fetch(&ringcap_stale_slices, 1, __ATOMIC_RELAXED);
+                ring_release();
+                continue;
+            }
+            drop_seq = -1;
+            if (h[KA_H_TYPE] != 1 && ringcap_stale(cap, age)) {
+                drop_seq = pic;
+                __atomic_add_fetch(&ringcap_stale_pics, 1, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&ringcap_stale_slices, 1, __ATOMIC_RELAXED);
+                if (now_us - last_stale_log_us >= 1000000) {
+                    last_stale_log_us = now_us;
+                    printf("video: ring cap: picture %u dropped whole, head %.1f ms old, depth %d\n",
+                           pic, age / 1000.0, ring_count());
+                }
+                ring_release();
+                continue;
+            }
+            // The chip queue's bytes for the read thread's age sum, at most
+            // every 4 ms (a radio round trip), only while the cap is on.
+            if (radio_connected() && now_us - last_chip_us >= 4000) {
+                last_chip_us = now_us;
+                int left = radio_ringbuf_left();
+                if (left >= 0) {
+                    chip_bytes = left;
+                    chip_sample_us = last_chip_us;
+                }
+            }
+        }
+        // The 5 s lines' ring sample: depth behind this slice, its head
+        // age, and the chip queue where a fresh sample exists. Always, cap
+        // on or off: the off flight is what sizes the queue.
+        {
+            uint64_t now_us = mono_us();
+            int chip = cap > 0 && now_us - chip_sample_us < 50000 ? chip_bytes : -1;
+            tstat_ring_sample(ring_count(), now_us > t_got ? now_us - t_got : 0, chip);
+        }
 
         // The radio's own backlog on port 3 trims the rate.
         uint32_t now = raw_ms();
@@ -490,7 +644,7 @@ static void *send_thread(void *arg) {
         uint8_t *tr = p + HDR + EXT + len;
         tr[0] = 0xee; tr[1] = 0x29; tr[2] = 0x55; tr[3] = 0x9f;
         uint64_t t_start = mono_us();
-        int sent = video_window > 1 ? stream_send_async(p, total) : stream_send(p, total);
+        int sent = video_send_window() > 1 ? stream_send_async(p, total) : stream_send(p, total);
         last_write_us = mono_us() - t_start;
         if (sent != (int)total) shared.vsend_fail++;
         if (dump_fd >= 0 && sent == (int)total && dump_left >= len) {
@@ -537,7 +691,13 @@ static void *drop_thread(void *arg) {
 
 void video_link(int up) {
     if (up) __atomic_and_fetch(&busy, ~4, __ATOMIC_RELAXED);
-    else __atomic_or_fetch(&busy, 4, __ATOMIC_RELAXED);
+    else {
+        __atomic_or_fetch(&busy, 4, __ATOMIC_RELAXED);
+        // Ring Cap's pause does not outlive the link: the ring is flushed
+        // and the channel recreated, and the read thread's next evaluation
+        // resumes the state it holds.
+        __atomic_and_fetch(&busy, ~BUSY_RING_CAP, __ATOMIC_RELAXED);
+    }
     // Strips only for the ground that asked (KA_CMD_STRIPS): whatever ground
     // the link finds next asks again (video_strips_link).
     video_strips_link(up);

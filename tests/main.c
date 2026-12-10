@@ -18,6 +18,7 @@ int main(void) {
     test_power();
     test_n3();
     test_genlock();
+    test_ringcap();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

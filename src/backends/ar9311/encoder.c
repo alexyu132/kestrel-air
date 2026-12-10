@@ -725,6 +725,10 @@ static int get_frame(uint8_t *dst,uint32_t room,vframe *out) {
         unsigned index=b.index;
         landed_at[index]=(uint64_t)b.timestamp.tv_sec*1000000+b.timestamp.tv_usec+land_us;
         if(warmup || !enabled) {
+            // Dropped before encode. Counted where Ring Cap holds the
+            // pause (its busy bit), for the 5 s line's fps cost.
+            if(!warmup && (__atomic_load_n(&busy, __ATOMIC_RELAXED) & BUSY_RING_CAP))
+                __atomic_add_fetch(&ringcap_dropped_capture, 1, __ATOMIC_RELAXED);
             if(give_back(index)) return recover("camera QBUF");
             if(warmup && !--warmup && ar9311_controls_start()) {
                 errno=EIO; return recover("camera automatic controls");

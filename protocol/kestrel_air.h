@@ -96,6 +96,15 @@
                                // TDD video slot opens. An air unit that takes it says
                                // tddphase=1 in its info (KA_MSG_INFO). 0x48 is the next
                                // free command (0x40..0x47 are taken).
+#define KA_CMD_RING_CAP 0x49   // u32 LE: Ring Cap, the age bound on the air unit's packet
+                               // ring in ms (0: off, the default and today's depth-only
+                               // bound; else 4 or 8). Past the cap the encoder's input
+                               // pauses until the ring drains, and a picture whose head
+                               // slice is over 25 ms old is dropped whole. An air unit
+                               // that takes it says ringcap=1 in its info (KA_MSG_INFO);
+                               // it starts off at every start, so a ground that never
+                               // sends it leaves today's behaviour. 0x49 is the next free
+                               // command (0x40..0x48 are taken).
 
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f

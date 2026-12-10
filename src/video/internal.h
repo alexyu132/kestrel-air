@@ -12,7 +12,11 @@ extern volatile int venc_running, venc_kbps, venc_fps;
 extern volatile int venc_recreate;           // tune_poll asks the read loop for a new channel
 extern int roi_cache[4];
 extern volatile uint32_t left_frames;        // encoder backlog, as the drop thread sees it
-extern volatile int busy;                    // bit1 local backlog, bit2 link down
+extern volatile int busy;                    // bit1 local backlog, bit2 link down,
+                                             // bit3 Ring Cap's pause (video/ringcap.h)
+#define BUSY_RING_CAP 8
+extern volatile unsigned ringcap_dropped_capture;   // pictures dropped at capture
+                                             // while Ring Cap held the input paused
 extern volatile int cmd_req, cmd_enable;     // send start / stop, taken by the read thread
 extern uint16_t fc_bitmap;                   // flow-control bitmap
 
