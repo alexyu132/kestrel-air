@@ -105,6 +105,85 @@ int r_set(uint16_t id, const void *in, uint32_t inlen) {
     return bbc_ioctl(&io, 0x02000000 | id, in, inlen, NULL, 0, NULL, IOCTL_MS);
 }
 
+// The goggle's Link Profile on this unit's radio (sky cmd 0x4a): the same
+// request the goggle makes of its own radio (0x0c5a0038, one byte, the
+// reply {in use, count}). The air config's profiles differ only in the
+// resend cap, so LOW LATENCY bounds a broadcast stall at 2 TDD frames
+// instead of the stock retx_count=100 watchdog never tripping; BALANCED
+// (the radio's start) and QUALITY are uncapped, today's behaviour. Not
+// saved: the goggle sends it when its info first says retxcap=1, when
+// the menu changes it, and when this app starts again. A refusal (a
+// config without the profiles) is retried a few times by the timer
+// thread, then given up loudly - never silently left uncapped.
+static volatile int lp_want = -1, lp_applied = -1, lp_tries, lp_busy;
+static uint64_t lp_last_try;
+
+static void lp_try(void) {
+    const int want = lp_want;
+    if (want < 0 || want == lp_applied) return;
+    if (__atomic_exchange_n(&lp_busy, 1, __ATOMIC_ACQ_REL)) return;
+    lp_last_try = mono_ms();
+    lp_tries++;
+    if (!r_is_open8030()) {
+        printf("radio: link profile %d refused: this radio is not Open8030\n", want);
+        lp_applied = want;   // the ground only sends it to one that said retxcap=1
+    } else {
+        const uint8_t p = (uint8_t)want;
+        uint8_t reply[2] = {0, 0};
+        uint32_t got = 0;
+        const int r = bbc_ioctl(&io, 0x0c5a0038, &p, 1, reply, sizeof(reply), &got, 500);
+        if (r == 0 && got >= 2 && reply[0] == p) {
+            lp_applied = want;
+            printf("radio: link profile %d on the air radio (%u of %u profiles, resend cap %s)\n",
+                   want, reply[0] + 1, reply[1], want == 0 ? "2 frames, off 4" : "none (stock)");
+        } else {
+            printf("radio: link profile %d not taken by the air radio (rc %d, reply %u bytes %u/%u), try %d%s\n",
+                   want, r, got, reply[0], reply[1], lp_tries,
+                   lp_tries >= 10 ? " - given up, the downlink stays as it was" : "");
+        }
+    }
+    __atomic_store_n(&lp_busy, 0, __ATOMIC_RELEASE);
+}
+
+void radio_set_link_profile(int profile) {
+    if (profile < 0 || profile > 2) {
+        printf("radio: link profile %d refused (0 low latency, 1 balanced, 2 quality)\n", profile);
+        return;
+    }
+    lp_want = profile;
+    lp_tries = 0;
+    lp_try();
+}
+
+// The broadcast watchdog's trips, for the Link Profile A/B: the AP info
+// (request 0x0c5a0032, Open8030's ar_rf_ap_info) every 5 s while linked.
+// Words 148..151 are retx_threshold (the stock threshold, 100), retx
+// disables/enables (the watchdog and the stall guard turning broadcast
+// retransmission off/on) and tx_stalls. Only the deltas are printed.
+static void lp_stats(uint64_t t) {
+    static uint64_t last;
+    static uint32_t prev[3];
+    static int have_prev;
+    if (t - last < 5000) return;
+    last = t;
+    if (!r_connected || !r_is_open8030()) { have_prev = 0; return; }
+    uint32_t info[160];
+    uint32_t got = 0;
+    if (bbc_ioctl(&io, 0x0c5a0032, NULL, 0, info, sizeof(info), &got, 300) != 0 ||
+        got < 152 * 4 || info[0] != 1) { have_prev = 0; return; }
+    uint32_t d[3];
+    for (int i = 0; i < 3; i++) {
+        const uint32_t cur = info[149 + i];
+        d[i] = !have_prev ? 0 : cur >= prev[i] ? cur - prev[i] : cur;
+        prev[i] = cur;
+    }
+    if (have_prev)
+        printf("radio: broadcast retx in 5 s: link profile %d, retransmission off %u on %u, "
+               "tx stalls %u (stock threshold %u)\n",
+               lp_applied, d[0], d[1], d[2], info[148]);
+    have_prev = 1;
+}
+
 // BB_SET_PRJ_DISPATCH: a 256-byte command block, sub-command in byte 0.
 int r_dispatch(uint8_t cmd, const uint8_t *args, int nargs) {
     uint8_t b[256];
@@ -313,6 +392,10 @@ static void *timer_thread(void *arg) {
         }
         if (retx_flag == 1 && t - retx_flag_ts >= 40) retx_flag = 0;
         if (busy_latched == 1 && t - t_ratio >= 40) busy_latched = 0;
+        // A Link Profile the radio did not take yet: again every 2 s.
+        if (lp_want >= 0 && lp_want != lp_applied && lp_tries < 10 && t - lp_last_try >= 2000)
+            lp_try();
+        lp_stats(t);
         r_bw_tick(t);
     }
     return NULL;

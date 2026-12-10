@@ -105,6 +105,19 @@
                                // it starts off at every start, so a ground that never
                                // sends it leaves today's behaviour. 0x49 is the next free
                                // command (0x40..0x48 are taken).
+#define KA_CMD_LINK_PROFILE 0x4a // u8: the ground's Link Profile (0 LOW LATENCY,
+                               // 1 BALANCED, 2 QUALITY), for this unit's radio:
+                               // kestrel-air switches its Open8030 radio to the
+                               // same-numbered profile in its config (request
+                               // 0x0c5a0038), where only the resend cap differs -
+                               // LOW LATENCY bounds a broadcast stall at 2 TDD
+                               // frames (off 4), the others are uncapped stock.
+                               // An air unit that takes it says retxcap=1 in its
+                               // info (KA_MSG_INFO; only with an Open8030 radio);
+                               // its radio starts on BALANCED at every start, so
+                               // a ground that never sends it leaves today's
+                               // behaviour. 0x4a is the next free command
+                               // (0x40..0x49 are taken).
 
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f

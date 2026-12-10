@@ -166,6 +166,12 @@ static void send_info(void) {
                             * It starts off; only the ground's saved
                             * setting turns it on. */
                            "ringcap=1\n"
+                           /* Link Profile for this radio (KA_CMD_LINK_
+                            * PROFILE): only an Open8030 radio has the
+                            * profiles to switch, so only it advertises
+                            * retxcap=1. It starts on BALANCED (uncapped);
+                            * only the ground's selection changes it. */
+                           "%s"
 #ifdef KA_PLATFORM_AR9311
                            /* The ground only sends KA_CMD_GENLOCK to an air
                             * unit whose info says genlock=1 (DESIGN.md §3.2);
@@ -182,7 +188,8 @@ static void send_info(void) {
                            ,
                            KA_VERSION, os, radio, u.release, stock,
                            model_board_type(), model_name(), camera_sensor_name(), hw_ver,
-                           strstr(fw, "open8030") ? "open8030" : "stock");
+                           strstr(fw, "open8030") ? "open8030" : "stock",
+                           strstr(fw, "open8030") ? "retxcap=1\n" : "");
         if (len > (int)sizeof(m)) len = sizeof(m);
         printf("ground: info:");
         for (char *k = m + 1, *e; k < m + len && (e = memchr(k, '\n', (size_t)(m + len - k))); k = e + 1)

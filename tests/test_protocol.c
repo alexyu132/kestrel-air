@@ -27,4 +27,12 @@ void test_protocol(void) {
     // The layout adds up: the last header byte is the last offset.
     CHECK(KA_H_DEPTH == KA_HDR_LEN - 1);
     CHECK(KA_PKT_OVERHEAD == 62);
+
+    // Our ground commands: one each, in order, none reused. Link Profile
+    // (0x4a) is the last; the next one takes 0x4b.
+    CHECK(KA_CMD_MAX_KBPS == 0x40 && KA_CMD_MAX_BW == 0x41 && KA_CMD_LOGS == 0x42 &&
+          KA_CMD_MAX_EXP == 0x43 && KA_CMD_STRIPS == 0x44 && KA_CMD_ANTIFLICKER == 0x45 &&
+          KA_CMD_EARLY_STRIP_FRAC == 0x46 && KA_CMD_GENLOCK == 0x47 &&
+          KA_CMD_TDD_PHASE == 0x48 && KA_CMD_RING_CAP == 0x49 &&
+          KA_CMD_LINK_PROFILE == 0x4a);
 }
