@@ -81,6 +81,12 @@ static unsigned out_strip;               // the strip taken from its encoder nex
 static uint64_t out_pts;                 // ...of this picture
 static int enabled, warmup;
 static unsigned long submitted, received, returned;
+// Stall diagnosis (540p bench): capture buffers delivered by the
+// front end this channel, and when the last one came. The stall
+// timer alone cannot tell sensor/VI no-delivery from encoder
+// no-output; these counters can (stall_log below).
+static unsigned long captured;
+static uint64_t last_capture_us, channel_start_us;
 static uint64_t progress;
 static uint32_t capture_lag_us;   // row 0's capture -> the capture driver's stamp
 static int slices;                // a whole picture's slices (KA_SLICE_COUNT)
@@ -521,6 +527,9 @@ int venc_create(int kbps) {
 			f->width, f->height, width, height);
 		errno = EINVAL; return create_fail("capture dimensions");
 	}
+	printf("video: capture format %ux%u strides %u/%u/%u planes %u (picture %dx%d)\n",
+	       f->width, f->height, c_stride[0], c_stride[1], c_stride[2],
+	       f->num_planes, width, height);
 	enc_w = (unsigned)width;
 	crop_x = (f->width - enc_w) / 2 & ~63u;
 	// The strips: the picture's CTU rows (64) shared out, the top ones a row
@@ -609,7 +618,8 @@ int venc_create(int kbps) {
 
     capture_lag_us=ar9311_capture_lag_us();
     venc_kbps=kbps; venc_fps=src_fps;
-    submitted=received=returned=0;
+    submitted=received=returned=captured=0;
+    last_capture_us=0; channel_start_us=mono_us();
     out_strip=0;
     early_n=early_past=0; memset(early_wait_us,0,sizeof(early_wait_us));   // this channel's own
     enabled=1; warmup=8; progress=mono_us();
@@ -804,6 +814,7 @@ static int get_frame(uint8_t *dst,uint32_t room,vframe *out) {
     }
     memset(p,0,sizeof(p)); b=buffer(CAPTURE,MMAP,0,PLANES,p);
     if(xioctl(capture_fd,VIDIOC_DQBUF,&b)==0) {
+        captured++; last_capture_us=mono_us();
         if(b.index>=BUFFERS || held[b.index] || (b.flags&V4L2_BUF_FLAG_ERROR)) {
             errno=EIO; return recover("camera buffer");
         }
@@ -842,7 +853,29 @@ static int get_frame(uint8_t *dst,uint32_t room,vframe *out) {
     }
     if(!warmup && ar9311_controls_alive()) { errno=EIO; return recover("camera controller exited"); }
     if(pic.on) return next_slice(dst,room,out);
-    if(mono_us()-progress>5000000) { errno=ETIMEDOUT; return recover("camera/encoder stalled"); }
+    if(mono_us()-progress>5000000) {
+        // Name the stall: which stage stopped. captured=0 is the
+        // sensor/VI never delivering (binning mode not producing
+        // frames, or the VIF not recognising its lines);
+        // captured>0 submitted=0 is buffers arriving but never
+        // released to an encoder (warmup/enabled/early marks);
+        // submitted>0 received=0 is the encoder never outputting;
+        // otherwise it flowed and stopped.
+        const char *stage = !captured ? "no capture frames (sensor/VI no delivery)"
+            : !submitted ? "capture frames but none submitted (warmup/enabled/early marks)"
+            : !received ? "submitted but encoder never output"
+            : "flowed then stopped";
+        unsigned held_mask = 0;
+        for (unsigned i = 0; i < BUFFERS; i++) held_mask |= held[i];
+        fprintf(stderr, "video: stall %dx%d: %s - captured %lu submitted %lu received %lu "
+                "returned %lu, warmup %d enabled %d waiting %d/%d nmarks %d held 0x%x, "
+                "channel age %.1f s, last capture %.1f s ago\n",
+                width, height, stage, captured, submitted, received, returned,
+                warmup, enabled, waiting, waiting_next, nmarks, held_mask,
+                (mono_us()-channel_start_us)/1e6,
+                last_capture_us ? (mono_us()-last_capture_us)/1e6 : -1.0);
+        errno=ETIMEDOUT; return recover("camera/encoder stalled");
+    }
     return 0;
 }
 int stream_get(uint8_t *dst,uint32_t room,vframe *out,int timeout_ms) {
