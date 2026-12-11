@@ -108,7 +108,7 @@ static uint32_t land_us;          // the stamp -> its frame's last row landed
 // Per-strip early submit (encode during readout, inside a strip): the
 // fraction of a strip's coded rows that must have landed before its
 // encoder is given the strip (KA_EARLY_STRIP_FRAC, per mille, default
-// 650, clamped 550..850). The race: the camera writes Lc us a row, the
+// 650, clamped 400..850). The race: the camera writes Lc us a row, the
 // encoder reads Le us a row; the encoder must not pass the camera before
 // the strip's last row lands, which needs a gap at submit of at least
 // H*(1-Le/Lc) rows - 0.575*H at Lc=14.8, Le=6.3 us. 0.65 leaves the
@@ -117,7 +117,16 @@ static uint32_t land_us;          // the stamp -> its frame's last row landed
 // have not landed yet (stale rows from the buffer's previous frame,
 // which decodes as a plausible-looking torn picture - there is no
 // in-band error for it, so the fraction must be bench-calibrated, see
-// docs/ar9311.md "Encode during readout"). 0 disables: marks at each
+// docs/ar9311.md "Encode during readout"). Alex's unit runs 55% with
+// no seams (2026-12-10), so either the encoder is slower than the
+// 6.3 us/row model (clean at fraction f implies Le >= Lc*(1-f):
+// 55% -> Le >= 6.7 us/row; measured strip span 10.3-11.3 ms also
+// suggests a slower encoder than modelled) or stale rows were not
+// visible in his test scene. Range extended to 40% at his request,
+// default unchanged 65%; below 55% is calibration territory - seams
+// on a moving high-contrast scene are the test. The create log prints
+// the implied Le bound so a clean/seamed result calibrates the model.
+// 0 disables: marks at each
 // strip's last row, as before.
 // The fraction the ground set live (VIDEO > Early Strip,
 // KA_CMD_EARLY_STRIP_FRAC): -1 while no command has come, when the env
@@ -127,7 +136,7 @@ static int early_frac_set = -1, early_frac_running = -1;
 static int early_strip_frac(void) {
 	int f = early_frac_set >= 0 ? early_frac_set : env_int("KA_EARLY_STRIP_FRAC", 650);
 	if (f <= 0) return 0;
-	if (f < 550) f = 550;
+	if (f < 400) f = 400;
 	if (f > 850) f = 850;
 	return f;
 }
@@ -546,8 +555,11 @@ int venc_create(int kbps) {
 			}
 		}
 		if (nstrips > 1 && early_row && early_strip_frac())
-			printf("video: strips go to their encoders at %d%% of each strip's rows\n",
-			       early_strip_frac());
+			printf("video: strips go to their encoders at %d.%d%% of each strip's rows "
+			       "(camera %.2f us/row; clean here implies encoder >= %.2f us/row, model 6.3)\n",
+			       early_strip_frac() / 10, early_strip_frac() % 10,
+			       line / 1000000.0,
+			       (line / 1000000.0) * (1000 - early_strip_frac()) / 1000.0);
 		/* What this channel runs: a live change compares against it. */
 		early_frac_running = early_strip_frac();
 	}
@@ -955,7 +967,7 @@ void video_set_strips(int n) {
  * read_thread: publish under venc_mtx, as video_set_strips() does. */
 void video_set_early_strip_frac(int frac) {
     if (frac <= 0) frac = 0;
-    else if (frac < 550) frac = 550;
+    else if (frac < 400) frac = 400;
     else if (frac > 850) frac = 850;
     pthread_mutex_lock(&venc_mtx);
     {
