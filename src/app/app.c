@@ -24,6 +24,9 @@
 #include "radio/radio.h"
 #include "app/config.h"
 #include "app/settings.h"
+#include "app/state.h"
+
+#include <pthread.h>
 
 /* Optional OS readiness marker: camera initialization and radio startup have
  * completed. It does not claim an RF link or a frame has been transmitted. */
@@ -60,22 +63,74 @@ void app_ch0_remap(int *w, int *h, int *fps) { platform_format(w, h, fps); }
 // A new output size or rate: tear the whole pipeline down and bring it up
 // again at the new output size and rate, with the sensor turned for angle.
 // The encoder has to be stopped first (video_send_stop).
-int app_set_sensor_res(int w, int h, int fps, int angle) {
-    printf("app: new output %dx%d@%d, angle %d\n", w, h, fps, angle);
-    int sf = platform_sensor_fps(fps);
+//
+// One restart at a time: the ground's threads ask for a mode here, and so
+// does the video read loop when the binned 540p falls back (below) - two
+// driver reloads at once would leave the sensor in neither mode.
+static pthread_mutex_t res_mtx = PTHREAD_MUTEX_INITIALIZER;
+static int pipeline_up(int w, int h, int sf, int angle) {
     image_pause();
     camera_pipeline_destroy();
     camera_system_deinit();
     camera_set_sensor_angle(angle);
     camera_set_low_delay_lines(video_low_delay_lines());
-    if (camera_pipeline_create(0, w, h, (char)sf, 0)) {
+    return camera_pipeline_create(0, w, h, (char)sf, 0);
+}
+int app_set_sensor_res(int *w, int *h, int *fps, int angle) {
+    pthread_mutex_lock(&res_mtx);
+    printf("app: new output %dx%d@%d, angle %d\n", *w, *h, *fps, angle);
+    int sf = platform_sensor_fps(*fps);
+    if (pipeline_up(*w, *h, sf, angle)) {
+#ifdef KA_PLATFORM_AR9311
+        // The binned 960x540@60 is the one mode whose front end is
+        // unproven (960-wide lines into the VIF): a pipeline that cannot
+        // be made in it - an old driver refusing the reload, a node that
+        // never comes back - is not fatal. Back to 1080p60, in w/h/fps
+        // too, so the caller stores and the goggle is told the mode that
+        // runs, not the one that was asked for.
+        if (*w == 960 && *h == 540) {
+            fprintf(stderr, "app: 960x540@60 pipeline failed - falling back to 1920x1080@60\n");
+            *w = 1920; *h = 1080; *fps = 60; sf = platform_sensor_fps(60);
+            if (!pipeline_up(*w, *h, sf, angle)) goto up;
+            fprintf(stderr, "app: the 1920x1080@60 fallback pipeline failed too\n");
+            // The format the read loop retries as, and the stored mode:
+            // 1080p60, whatever state the drivers were left in.
+            video_set_format(*w, *h, *fps, sf);
+            pthread_mutex_unlock(&res_mtx);
+            return -1;
+        }
+#endif
         fprintf(stderr, "app: camera pipeline restart failed\n");
+        pthread_mutex_unlock(&res_mtx);
         return -1;
     }
-    video_set_format(w, h, fps, sf);
+#ifdef KA_PLATFORM_AR9311
+up:
+#endif
+    video_set_format(*w, *h, *fps, sf);
     image_restart(sf, angle);
     puts("app: new output size, done");
+    pthread_mutex_unlock(&res_mtx);
     return 0;
+}
+
+// The binned mode failed where the pipeline could not see it: the encoder
+// channel would not be made in it, or no frames came from it (the read
+// loop's word, video/video.c). The same fallback as above, from wherever
+// the failure was found: 1080p60 running, stored, and sent to the ground
+// again so its menu shows the mode that runs. The encoder is already down
+// (its cleanup, or never made); the read loop makes the next channel in
+// the format this leaves behind.
+int app_fallback_1080(const char *why) {
+    fprintf(stderr, "app: 960x540@60 failed (%s) - falling back to 1920x1080@60\n", why);
+    int w = 1920, h = 1080, f = 60;
+    int r = app_set_sensor_res(&w, &h, &f, cfg_get("angle", 0));
+    cfg_set("ch0_width", w);
+    cfg_set("ch0_height", h);
+    cfg_set("ch0_fps", f);
+    cfg_save();
+    shared.cam_flag = 1;
+    return r;
 }
 
 int app_run(volatile sig_atomic_t *keep_running) {
@@ -106,8 +161,19 @@ int app_run(volatile sig_atomic_t *keep_running) {
     camera_set_sensor_angle(angle);
     camera_set_low_delay_lines(video_low_delay_lines());
     if (camera_pipeline_create(0, w, h, (char)sf, 0)) {
-        fprintf(stderr, "app: camera pipeline failed\n");
-        return 1;
+#ifdef KA_PLATFORM_AR9311
+        // A stored binned 960x540@60 the pipeline cannot be made in: the
+        // fallback stores 1080p60, so the next boot starts there too
+        // instead of failing in 540p again. Only its failure is fatal,
+        // as any other mode's is.
+        if (w == 960 && h == 540 && !app_fallback_1080("pipeline at boot")) {
+            w = 1920; h = 1080; f = 60; sf = platform_sensor_fps(f);
+        } else
+#endif
+        {
+            fprintf(stderr, "app: camera pipeline failed\n");
+            return 1;
+        }
     }
     sensor_devinfo();
     video_set_format(w, h, f, sf);

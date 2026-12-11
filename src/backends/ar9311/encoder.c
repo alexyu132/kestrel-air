@@ -51,6 +51,12 @@ static int capture_running;
 // only at its end (0.9 ms + 6.3 us a row on the bench), slices or not. The
 // ground joins the strips again and shows a picture once all of them are in.
 #define STRIPS_MAX 4
+// The most strips the mode now runs: 4, but 3 in the binned 960x540 - its
+// 9 CTU rows in 4 would be strips of 3, 2, 2 and 2 rows, the overlap and
+// the joins eating what the early submit gains. The info's strips=N/M
+// says this M (video_strips), so a ground in 540p asks for 3, not 4 again
+// at every info.
+static int strips_max(void) { return height == 540 ? 3 : STRIPS_MAX; }
 struct strip {
     int fd, output_running, encoder_running;
     unsigned y, h;                       // its rows of the picture
@@ -199,10 +205,20 @@ static void cleanup(void)
     left_frames = 0;
 }
 
-static void fail(const char *what)
+// A channel that cannot be made or started is fatal - except in the
+// binned 960x540@60, whose front end is unproven (960-wide lines into the
+// VIF, a 960-wide encoder source): there the partial channel is torn down
+// and -1 returned, and the read loop falls back to 1080p60 once
+// (video/video.c, app_fallback_1080) instead of the process ending in a
+// mode the ground can ask for again. Every other mode exits as before.
+// Called with venc_mtx held, as the create/start that use the fds are.
+static int create_fail(const char *what)
 {
 	perror(what);
-	exit(EXIT_FAILURE);
+	if (height != 540) exit(EXIT_FAILURE);
+	fprintf(stderr, "video: 960x540 channel failed (%s)\n", what);
+	cleanup();
+	return -1;
 }
 
 // A capture or encoder fault while streaming tears the channel down here and
@@ -210,6 +226,14 @@ static void fail(const char *what)
 // moment of video, not the process (the supervisor gives up after 5 short
 // runs). More than RECOVER_MAX in a minute is no passing fault: exit. Called
 // with venc_mtx held, as every user of the fds holds it.
+//
+// In the binned 540p a fault before this channel has delivered a picture
+// (no frames from the front end: the stall in get_frame, buffers in error,
+// the controls never starting), or a second fault inside the minute, is
+// the mode not working rather than a passing fault: the read loop is told
+// to fall back to 1080p60 (venc_fallback_540) instead of remaking the 540p
+// channel until the count above ends the process in it. One fault after
+// pictures have flowed still just remakes the channel, as at 1080p.
 #define RECOVER_MAX 5
 static int recover(const char *what)
 {
@@ -218,18 +242,22 @@ static int recover(const char *what)
 	perror(what);
 	uint64_t now = mono_us();
 	if (!since || now - since > 60000000) { since = now; count = 0; }
-	if (++count > RECOVER_MAX) {
+	if (++count > RECOVER_MAX && height != 540) {
 		fprintf(stderr, "video: %d camera/encoder faults in a minute\n", count);
 		exit(EXIT_FAILURE);
+	}
+	if (height == 540 && (!received || count > 1)) {
+		fprintf(stderr, "video: 960x540 fault (%s) - falling back to 1920x1080@60\n", what);
+		venc_fallback_540 = 1;
 	}
 	printf("video: %s - a new encoder channel (%d this minute)\n", what, count);
 	cleanup();
 	return -1;
 }
 
-static void checked(int fd, unsigned long request, void *arg, const char *what)
+static int checked(int fd, unsigned long request, void *arg, const char *what)
 {
-	if (xioctl(fd, request, arg)) fail(what);
+	return xioctl(fd, request, arg) ? create_fail(what) : 0;
 }
 
 static struct v4l2_buffer buffer(unsigned int type, unsigned int memory,
@@ -266,13 +294,14 @@ static int give_back(unsigned index)
 	return queue_camera(index);
 }
 
-static void request_buffers(int fd, unsigned int type, unsigned int memory)
+static int request_buffers(int fd, unsigned int type, unsigned int memory)
 {
 	struct v4l2_requestbuffers r = {
 		.type = type, .memory = memory, .count = BUFFERS,
 	};
-	checked(fd, VIDIOC_REQBUFS, &r, "REQBUFS");
-	if (r.count < BUFFERS) { errno = ENOMEM; fail("buffer count"); }
+	if (checked(fd, VIDIOC_REQBUFS, &r, "REQBUFS")) return -1;
+	if (r.count < BUFFERS) { errno = ENOMEM; return create_fail("buffer count"); }
+	return 0;
 }
 
 static int set_control(int fd, unsigned int id, int value)
@@ -281,9 +310,9 @@ static int set_control(int fd, unsigned int id, int value)
 	return xioctl(fd, VIDIOC_S_CTRL, &c);
 }
 
-static void control(int fd, unsigned int id, int value)
+static int control(int fd, unsigned int id, int value)
 {
-	if (set_control(fd, id, value)) fail("encoder control");
+	return set_control(fd, id, value) ? create_fail("encoder control") : 0;
 }
 
 // Intra refresh (KA_IR above 0, the default): each picture codes a band of
@@ -324,11 +353,13 @@ static int strip_kbps(int kbps, int k) {
 }
 
 // One encoder: the whole picture (k 0 alone) or strip k, `kbps` its share.
-static void encoder_create(int k, const char *path, const struct v4l2_format *cf, int kbps) {
+// -1 where it could not be made in the binned 540p (create_fail has torn
+// the partial channel down); any other mode exits there.
+static int encoder_create(int k, const char *path, const struct v4l2_format *cf, int kbps) {
 	struct strip *s = &strip[k];
 	const struct v4l2_pix_format_mplane *f = &cf->fmt.pix_mp;
 	s->fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-	if (s->fd < 0) fail("open encoder");
+	if (s->fd < 0) return create_fail("open encoder");
 	struct v4l2_format ef = *cf;
 	ef.type = OUTPUT;
 	ef.fmt.pix_mp.width = enc_w;
@@ -336,14 +367,14 @@ static void encoder_create(int k, const char *path, const struct v4l2_format *cf
 	for (unsigned int j = 0; j < PLANES; j++)
 		ef.fmt.pix_mp.plane_fmt[j].sizeimage = nstrips == 1 && !crop_x ? camera[0][j].size :
 			(j ? (s->h + 1) / 2 : s->h) * c_stride[j];
-	checked(s->fd, VIDIOC_S_FMT, &ef, "encoder source S_FMT");
+	if (checked(s->fd, VIDIOC_S_FMT, &ef, "encoder source S_FMT")) return -1;
 	for (unsigned int j = 0; j < PLANES; j++) {
 		// What it reads from its rows on must be in the camera's buffer.
 		const unsigned off = (j ? s->y / 2 : s->y) * c_stride[j] + (j ? crop_x / 2 : crop_x);
 		if (ef.fmt.pix_mp.plane_fmt[j].bytesperline != f->plane_fmt[j].bytesperline ||
 		    off + ef.fmt.pix_mp.plane_fmt[j].sizeimage > camera[0][j].size) {
 			fprintf(stderr, "encoder substituted stride or requires a larger source buffer\n");
-			errno = EINVAL; fail("unsupported camera/encoder format");
+			errno = EINVAL; return create_fail("unsupported camera/encoder format");
 		}
 	}
 	ef = (struct v4l2_format) { .type = CAPTURE };
@@ -351,21 +382,21 @@ static void encoder_create(int k, const char *path, const struct v4l2_format *cf
 		.width = enc_w, .height = s->h, .pixelformat = V4L2_PIX_FMT_HEVC,
 		.field = V4L2_FIELD_NONE, .num_planes = 1,
 	};
-	checked(s->fd, VIDIOC_S_FMT, &ef, "encoder HEVC S_FMT");
+	if (checked(s->fd, VIDIOC_S_FMT, &ef, "encoder HEVC S_FMT")) return -1;
 	if (ef.fmt.pix_mp.width != enc_w || ef.fmt.pix_mp.height != s->h ||
 	    ef.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_HEVC || ef.fmt.pix_mp.num_planes != 1) {
 		fprintf(stderr, "encoder substituted coded format\n");
-		errno = EINVAL; fail("unsupported camera/encoder format");
+		errno = EINVAL; return create_fail("unsupported camera/encoder format");
 	}
 	struct v4l2_streamparm sp = { .type = OUTPUT };
 	sp.parm.output.timeperframe = (struct v4l2_fract) {1, (unsigned)src_fps};
-	checked(s->fd, VIDIOC_S_PARM, &sp, "encoder frame rate");
-	control(s->fd, V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1);
+	if (checked(s->fd, VIDIOC_S_PARM, &sp, "encoder frame rate")) return -1;
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1)) return -1;
 	if (!k) {
 		struct v4l2_queryctrl q = { .id = V4L2_CID_WAVE5_SIDE_QP };
 		ar9311_side_qp = ioctl(s->fd, VIDIOC_QUERYCTRL, &q) == 0;
 	}
-	control(s->fd, V4L2_CID_MPEG_VIDEO_BITRATE, kbps * 1000);
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_BITRATE, kbps * 1000)) return -1;
 	if (!k) ir_on = ir_wanted() && ir_kernel;
 	// The band sweeps the encoder's own CTU rows (a strip's in fewer
 	// pictures), or a strip's CTU columns.
@@ -374,52 +405,53 @@ static void encoder_create(int k, const char *path, const struct v4l2_format *cf
 		if (set_control(s->fd, V4L2_CID_WAVE5_INTRA_REFRESH_COLUMNS, 1) == 0) {
 			ir_period = (int)(enc_w + 63) / 64;
 		} else {
-			if (k) fail("intra refresh by columns on a strip");
+			if (k) return create_fail("intra refresh by columns on a strip");
 			perror("intra refresh by columns (a kernel without fpvOS's Wave5 patch 0017), strips by rows");
 			ir_columns = 0;
 		}
 	}
 	if (ir_on && set_control(s->fd, V4L2_CID_MPEG_VIDEO_INTRA_REFRESH_PERIOD, ir_period)) {
-		if (k) fail("intra refresh on a strip");
+		if (k) return create_fail("intra refresh on a strip");
 		perror("intra refresh (a kernel without fpvOS's Wave5 patch), periodic keyframes");
 		ir_kernel = ir_on = 0;
 	}
-	control(s->fd, V4L2_CID_MPEG_VIDEO_GOP_SIZE, ir_on ? 0 : src_fps);
-	if (ir_on) control(s->fd, V4L2_CID_MPEG_VIDEO_HEVC_CONST_INTRA_PRED, 1);
-	control(s->fd, V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, 1);
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_GOP_SIZE, ir_on ? 0 : src_fps)) return -1;
+	if (ir_on && control(s->fd, V4L2_CID_MPEG_VIDEO_HEVC_CONST_INTRA_PRED, 1)) return -1;
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, 1)) return -1;
 	// Rate control by blocks over a 50 ms buffer: every picture near its share.
 	// With picture-level control over the driver's 1 s buffer, one picture in
 	// a few came out at 33-45 KiB whatever the bitrate, each over the 1.2 x
 	// average that cuts it by a fifth (video/video.c): 34 cuts in 45 s, the
 	// bitrate down to 3.8 Mbit/s of 12. Either alone: the buffer 37-40 cuts,
 	// blocks 15 (8.7 Mbit/s); both: none, 12 Mbit/s, largest 1.2 x average.
-	control(s->fd, V4L2_CID_MPEG_VIDEO_VBV_SIZE, env_int("KA_VBV_MS", 50));
-	control(s->fd, V4L2_CID_MPEG_VIDEO_MB_RC_ENABLE, env_int("KA_CU_RC", 1) != 0);
-	control(s->fd, V4L2_CID_MPEG_VIDEO_HEVC_I_FRAME_QP, 35);
-	control(s->fd, V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1);
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_VBV_SIZE, env_int("KA_VBV_MS", 50))) return -1;
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_MB_RC_ENABLE, env_int("KA_CU_RC", 1) != 0)) return -1;
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_HEVC_I_FRAME_QP, 35)) return -1;
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1)) return -1;
 	// Whole pictures: slices of whole CTU rows (64 px), 4 at 1080p60 - 5, 5,
 	// 5 and 2 rows. A strip is one slice.
 	if (nstrips == 1) {
 		slices = env_int("KA_SLICE_COUNT", slice_count_default(f->height, 60));
 		const int rows = (int)(f->height + 63) / 64, per = (rows + (slices > 1 ? slices : 1) - 1) / (slices > 1 ? slices : 1);
 		if (slices > 1) {
-			control(s->fd, V4L2_CID_MPEG_VIDEO_MULTI_SLICE_MODE, V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_MB);
-			control(s->fd, V4L2_CID_MPEG_VIDEO_MULTI_SLICE_MAX_MB, per * (int)((enc_w + 63) / 64));
+			if (control(s->fd, V4L2_CID_MPEG_VIDEO_MULTI_SLICE_MODE, V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_MB)) return -1;
+			if (control(s->fd, V4L2_CID_MPEG_VIDEO_MULTI_SLICE_MAX_MB, per * (int)((enc_w + 63) / 64))) return -1;
 		}
 	}
-	control(s->fd, V4L2_CID_MPEG_VIDEO_AU_DELIMITER, 0);
-	request_buffers(s->fd, OUTPUT, DMABUF);
-	request_buffers(s->fd, CAPTURE, MMAP);
+	if (control(s->fd, V4L2_CID_MPEG_VIDEO_AU_DELIMITER, 0)) return -1;
+	if (request_buffers(s->fd, OUTPUT, DMABUF)) return -1;
+	if (request_buffers(s->fd, CAPTURE, MMAP)) return -1;
 	for (unsigned int i = 0; i < BUFFERS; i++) {
 		struct v4l2_plane p = {0};
 		struct v4l2_buffer b = buffer(CAPTURE, MMAP, i, 1, &p);
-		checked(s->fd, VIDIOC_QUERYBUF, &b, "coded QUERYBUF");
+		if (checked(s->fd, VIDIOC_QUERYBUF, &b, "coded QUERYBUF")) return -1;
 		s->coded[i].size = p.length;
 		s->coded[i].data = mmap(NULL, p.length, PROT_READ, MAP_SHARED,
 				s->fd, p.m.mem_offset);
-		if (s->coded[i].data == MAP_FAILED) fail("coded mmap");
-		checked(s->fd, VIDIOC_QBUF, &b, "coded QBUF");
+		if (s->coded[i].data == MAP_FAILED) return create_fail("coded mmap");
+		if (checked(s->fd, VIDIOC_QBUF, &b, "coded QBUF")) return -1;
 	}
+	return 0;
 }
 
 int venc_create(int kbps) {
@@ -434,31 +466,39 @@ int venc_create(int kbps) {
         ar9311_node("C&M Wave5 VPU encoder",encoder_path,sizeof(encoder_path))) return -1;
     side_qp_now=-1;   // the new encoders' side QP is 0: roi_update sets it again
     capture_fd=open(camera_path,O_RDWR|O_NONBLOCK|O_CLOEXEC);
-    if(capture_fd<0) fail("open camera");
+    if(capture_fd<0) return create_fail("open camera");
     kbps=kbps<128?128:kbps>40000?40000:kbps;   // the encoder's own range, as the Lite's; radio_tgt_bitrate keeps to the link and the goggle's cap
 	struct v4l2_format cf = { .type = CAPTURE };
-	checked(capture_fd, VIDIOC_G_FMT, &cf, "camera G_FMT");
+	if (checked(capture_fd, VIDIOC_G_FMT, &cf, "camera G_FMT")) return -1;
 	struct v4l2_pix_format_mplane *f = &cf.fmt.pix_mp;
 	if (f->pixelformat != V4L2_PIX_FMT_YUV420M || f->num_planes != PLANES) {
 		fprintf(stderr, "camera must provide three-plane YUV420M\n");
-		errno = EINVAL; fail("unsupported camera/encoder format");
+		errno = EINVAL; return create_fail("unsupported camera/encoder format");
 	}
 	for (unsigned int j = 0; j < PLANES; j++) c_stride[j] = f->plane_fmt[j].bytesperline;
-	// The picture's columns: all of the capture's, or its centre `width`.
-	if (f->height != (unsigned)height || f->width < (unsigned)width || (unsigned)width % 16) {
-		errno = EINVAL; fail("capture dimensions");
+	// The picture's columns: all of the capture's, or its centre `width`
+	// (the 720p rows). The binned 540p's capture is itself 960 wide: a
+	// wider one there is the front end not taking the binned lines as
+	// they are, not a picture to centre-crop - a mismatch, and the
+	// fallback's to answer.
+	if (f->height != (unsigned)height || f->width < (unsigned)width ||
+	    (height == 540 && f->width != (unsigned)width) || (unsigned)width % 16) {
+		fprintf(stderr, "video: capture is %ux%u, the picture %dx%d\n",
+			f->width, f->height, width, height);
+		errno = EINVAL; return create_fail("capture dimensions");
 	}
 	enc_w = (unsigned)width;
 	crop_x = (f->width - enc_w) / 2 & ~63u;
 	// The strips: the picture's CTU rows (64) shared out, the top ones a row
 	// more where they do not divide - 5, 4, 4 and 4 rows at 1080p (the last
-	// 248 lines), 6, 6 and 5, or 9 and 8 - each joined to the next on a CTU
-	// row and coded strip_ov rows past each of its joins: 0-336, 304-592,
-	// 560-848 and 816-1080 at 4.
+	// 248 lines), 6, 6 and 5, or 9 and 8; 3, 3 and 3 at 540p, capped at 3
+	// there (strips_max) - each joined to the next on a CTU row and coded
+	// strip_ov rows past each of its joins: 0-336, 304-592, 560-848 and
+	// 816-1080 at 4, 0-208, 176-400 and 368-540 at 540p's 3.
 	{
 		const unsigned rows = (f->height + 63) / 64;
 		nstrips = strips_wanted > 1 ? strips_wanted : 1;
-		if (nstrips > STRIPS_MAX) nstrips = STRIPS_MAX;
+		if (nstrips > strips_max()) nstrips = strips_max();
 		if ((unsigned)nstrips > rows) nstrips = (int)rows;
 		const int ov = env_int("KA_STRIP_OVERLAP", 16);
 		strip_ov = nstrips > 1 && ov > 0 && ov <= 32 && ov % 8 == 0 ? (unsigned)ov : 0;
@@ -475,12 +515,12 @@ int venc_create(int kbps) {
 		unsigned depth = 0;
 		FILE *d = fopen("/sys/module/ar_cvisp/parameters/depth", "r");
 		if (d) { if (fscanf(d, "%u", &depth) != 1) depth = 0; fclose(d); }
-		// Row 768 of 1080, as far down the picture at another height (512 of 720).
+		// Row 768 of 1080, as far down the picture at another height (512 of 720, 384 of 540).
 		early_row = depth == 1 ? env_int("KA_EARLY_ROW", (int)f->height * 64 / 90) : 0;
 		if (early_row < 0 || early_row >= (int)f->height) early_row = 0;
 		uint32_t line = 0, rows = 0, exp = 0;
 		if (early_row && ar9311_sensor_timing(&line, &rows, &exp)) early_row = 0;
-		land_us = (uint32_t)((uint64_t)line * rows / 1000000) + 200;   // 16.2 ms at 1080p60
+		land_us = (uint32_t)((uint64_t)line * rows / 1000000) + 200;   // 16.2 ms at 1080p60, 8.2 at 540p60
 		memset(landed_at, 0, sizeof(landed_at));
 		y_stride = f->plane_fmt[0].bytesperline;
 		// The marks: a whole picture goes at KA_EARLY_ROW, a strip once
@@ -505,17 +545,17 @@ int venc_create(int kbps) {
 		/* What this channel runs: a live change compares against it. */
 		early_frac_running = early_strip_frac();
 	}
-	request_buffers(capture_fd, CAPTURE, MMAP);
+	if (request_buffers(capture_fd, CAPTURE, MMAP)) return -1;
 	for (unsigned int i = 0; i < BUFFERS; i++) {
 		struct v4l2_plane p[PLANES] = {0};
 		struct v4l2_buffer b = buffer(CAPTURE, MMAP, i, PLANES, p);
-		checked(capture_fd, VIDIOC_QUERYBUF, &b, "camera QUERYBUF");
+		if (checked(capture_fd, VIDIOC_QUERYBUF, &b, "camera QUERYBUF")) return -1;
 		for (unsigned int j = 0; j < PLANES; j++) {
 			struct v4l2_exportbuffer x = {
 				.type = CAPTURE, .index = i, .plane = j,
 				.flags = O_CLOEXEC | O_RDWR,
 			};
-			checked(capture_fd, VIDIOC_EXPBUF, &x, "camera EXPBUF");
+			if (checked(capture_fd, VIDIOC_EXPBUF, &x, "camera EXPBUF")) return -1;
 			camera[i][j].fd = x.fd;
 			camera[i][j].size = p[j].length;
 		}
@@ -523,11 +563,12 @@ int venc_create(int kbps) {
 			camera_y_size[i] = p[0].length;
 			camera_y[i] = mmap(NULL, p[0].length, PROT_READ | PROT_WRITE, MAP_SHARED,
 					   capture_fd, p[0].m.mem_offset);
-			if (camera_y[i] == MAP_FAILED) { camera_y[i] = NULL; fail("camera mmap"); }
+			if (camera_y[i] == MAP_FAILED) { camera_y[i] = NULL; return create_fail("camera mmap"); }
 		}
-		if (queue_camera(i)) fail("camera QBUF");
+		if (queue_camera(i)) return create_fail("camera QBUF");
 	}
-	for (int k = 0; k < nstrips; k++) encoder_create(k, encoder_path, &cf, strip_kbps(kbps, k));
+	for (int k = 0; k < nstrips; k++)
+		if (encoder_create(k, encoder_path, &cf, strip_kbps(kbps, k))) return -1;
 
     capture_lag_us=ar9311_capture_lag_us();
     venc_kbps=kbps; venc_fps=src_fps;
@@ -547,14 +588,21 @@ int venc_create(int kbps) {
     }
     return 0;
 }
-void venc_start(void) {
+int venc_start(void) {
     enum v4l2_buf_type ct=CAPTURE,ot=OUTPUT;
-    checked(capture_fd,VIDIOC_STREAMON,&ct,"camera STREAMON"); capture_running=1;
+    // A STREAMON the front end refuses in the binned 540p - its lines
+    // never recognised - is create_fail's: torn down, -1, and the read
+    // loop falls back. Other modes exit there, as before.
+    if (checked(capture_fd,VIDIOC_STREAMON,&ct,"camera STREAMON")) return -1;
+    capture_running=1;
     for (int k=0;k<nstrips;k++) {
-        checked(strip[k].fd,VIDIOC_STREAMON,&ot,"encoder OUTPUT STREAMON"); strip[k].output_running=1;
-        checked(strip[k].fd,VIDIOC_STREAMON,&ct,"encoder CAPTURE STREAMON"); strip[k].encoder_running=1;
+        if (checked(strip[k].fd,VIDIOC_STREAMON,&ot,"encoder OUTPUT STREAMON")) return -1;
+        strip[k].output_running=1;
+        if (checked(strip[k].fd,VIDIOC_STREAMON,&ct,"encoder CAPTURE STREAMON")) return -1;
+        strip[k].encoder_running=1;
     }
     venc_running=shared.venc_running=1;
+    return 0;
 }
 void venc_stop_destroy(void) {
     pthread_mutex_lock(&venc_mtx);
@@ -859,7 +907,9 @@ void video_enable_idr(int on) {
 static volatile int strips_unasked, strips_kestrel;
 static volatile uint64_t strips_lapse_at;
 void video_set_strips(int n) {
-    n=n<2?1:n>STRIPS_MAX?STRIPS_MAX:n;
+    // The mode's own most (3 in the binned 540p): an ask for 4 there is
+    // the 3 the info said, not a channel to remake at every ask.
+    n=n<2?1:n>strips_max()?strips_max():n;
     /*
      * This runs on ground.c's rx_thread; venc_create() runs on video.c's
      * read_thread. Read nstrips/venc_running and publish strips_wanted /
@@ -940,6 +990,9 @@ static void video_strips_lapse(void) {
 }
 void video_strips(int *now,int *max) {
     // Whole pictures while a new link's ground has not asked, so that it does.
+    // The most is the mode's (3 in the binned 540p, strips_max): the info's
+    // strips=N/M, so the ground asks for what this mode runs.
+    *max=strips_max();
     *now=strips_unasked?1:venc_running?nstrips:(strips_wanted>1?strips_wanted:1);
-    *max=STRIPS_MAX;
+    if(*now>*max) *now=*max;
 }

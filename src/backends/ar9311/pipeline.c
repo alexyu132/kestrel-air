@@ -58,7 +58,8 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
     char p[128], want[16], cmd[64];
     (void)sensor; (void)slices;
     if (!((w == 1920 && h == 1080 && rate == 60) ||
-          (w == 1280 && h == 720 && rate == 90))) return -1;
+          (w == 1280 && h == 720 && rate == 90) ||
+          (w == 960 && h == 540 && rate == 60))) return -1;
     snprintf(want, sizeof(want), "%dp%d", h, rate);
     if (sensor_mode(loaded_mode, sizeof(loaded_mode))) loaded_mode[0] = 0;
     if (strcmp(loaded_mode, want)) {
@@ -114,10 +115,59 @@ int camera_has_720p90(void) {
     if (!seen) seen = access("/sys/module/sc231ai/parameters/mode", F_OK) == 0;
     return seen;
 }
+// 540p60: the whole array 2x2-binned, 960x540 at 60 (fpvOS sc231ai). The
+// mode parameter's existence says nothing about this mode - a driver with
+// the 720p modes and no binned one has it too - so ask the sensor subdevice
+// what it enumerates: fpvOS sc231ai lists every mode it has, whatever mode
+// it is loaded in, each an exact size with its rates. Only an exact
+// 960x540 at 1/60 counts. Once seen, kept, as 720p90 above: another mode
+// unloads the driver for a moment, and the info sent then would take the
+// mode off the goggle's menu. Not seen is not latched - the drivers may
+// not be loaded yet - so a driver without the mode is asked again at each
+// info, an open and a few ioctls, as the readout below already is.
+int camera_has_540p60(void) {
+    static int seen;
+    if (seen) return 1;
+    char path[128];
+    if (ar9311_node("sc231ai", path, sizeof(path))) return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct v4l2_subdev_mbus_code_enum code = {
+        .pad = 0, .index = 0, .which = V4L2_SUBDEV_FORMAT_ACTIVE,
+    };
+    int found = 0;
+    if (!ioctl(fd, VIDIOC_SUBDEV_ENUM_MBUS_CODE, &code)) {
+        for (unsigned i = 0; i < 16 && !found; i++) {
+            struct v4l2_subdev_frame_size_enum s = {
+                .index = i, .pad = 0, .code = code.code,
+                .which = V4L2_SUBDEV_FORMAT_ACTIVE,
+            };
+            if (ioctl(fd, VIDIOC_SUBDEV_ENUM_FRAME_SIZE, &s)) break;
+            found = s.min_width == 960 && s.max_width == 960 &&
+                    s.min_height == 540 && s.max_height == 540;
+        }
+        if (found) {
+            found = 0;
+            for (unsigned i = 0; i < 16 && !found; i++) {
+                struct v4l2_subdev_frame_interval_enum iv = {
+                    .pad = 0, .index = i, .code = code.code,
+                    .width = 960, .height = 540,
+                    .which = V4L2_SUBDEV_FORMAT_ACTIVE,
+                };
+                if (ioctl(fd, VIDIOC_SUBDEV_ENUM_FRAME_INTERVAL, &iv)) break;
+                found = iv.interval.numerator == 1 && iv.interval.denominator == 60;
+            }
+        }
+    }
+    close(fd);
+    seen = found;
+    return seen;
+}
 
 // A line is the active width and the horizontal blanking at the pixel rate
-// (SC231AI: 2240 / 151.2 MHz, 14.8 us), all read from the sensor's subdevice
-// with the exposure the AE service last set.
+// (SC231AI: 2240 / 151.2 MHz, 14.8 us in every mode - the binned 540p's
+// blanking grows to keep the line that long), all read from the sensor's
+// subdevice with the exposure the AE service last set.
 static uint32_t frame_lines;   // rows + vertical blanking, as last read
 static uint32_t frame_rows;    // rows, as last read (with frame_lines)
 
@@ -182,7 +232,9 @@ uint32_t ar9311_capture_lag_us(void) {
     if (!depth || ar9311_sensor_timing(&line, &rows, &exp)) return 0;
     return (uint32_t)(((uint64_t)line * (depth - 1) * frame_lines + 500000) / 1000000) + 100;
 }
-// The sensor reading out the picture's rows, top to bottom: 16.0 ms at 1080p60.
+// The sensor reading out the picture's rows, top to bottom: the line time
+// above by the rows the subdevice reports - 16.0 ms at 1080p60, 8.0 ms in
+// the binned 540p60 (540 lines of the same 14.8 us).
 uint32_t camera_readout_us(void) {
     uint32_t line, rows, exp;
     return ar9311_sensor_timing(&line, &rows, &exp) ? 0 : (uint32_t)(((uint64_t)line * rows + 500000) / 1000000);

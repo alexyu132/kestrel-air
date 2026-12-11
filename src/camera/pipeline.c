@@ -376,6 +376,8 @@ int camera_has_864p120(void) {
 // 720-row one would sit well above the centre.
 // Ours: 720p90 - these sensors run a 720p request at 100 fps (app_ch0_remap).
 int camera_has_720p90(void) { return 0; }
+// Ours: 540p60 - the P1's binned mode; these sensors have no such mode.
+int camera_has_540p60(void) { return 0; }
 
 int camera_has_864p144(void) {
     static int known[] = { -1, -1 };

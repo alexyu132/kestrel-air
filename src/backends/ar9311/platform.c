@@ -14,26 +14,34 @@
 
 void platform_sensor_boot(void) { /* Clock/reset owned by the sensor driver. */ }
 void platform_record_init(void) { /* Storage is mounted by the OS. */ }
-// The SC231AI's modes (fpvOS sc231ai): 1080p at 60, and its centre 720 rows at
-// 90, of which the encoder codes the centre 1280 columns. A 720p request above
-// 60 fps (90, or a goggle's "720p100", 120 on the wire: its lines take 90 at
-// most, 2026-11-17) runs 720p90 where the driver has it (camera_has_720p90).
-// Anything else runs 1080p60, the mode the AE and ISP tuning were validated
-// in - a 720p60 request too: the 720 rows at 60 are a crop of the picture the
-// encoder cannot scale (no scaler on the way to it either: the CVISP's output
-// size only windows it, 2026-11-18), and 1080p60 shows all of it.
+// The SC231AI's modes (fpvOS sc231ai): 1080p at 60, its centre 720 rows at
+// 90, of which the encoder codes the centre 1280 columns, and the whole
+// array 2x2-binned to 960x540 at 60 - the capture itself is 960x540, read
+// out in 8 ms, nothing scaled on the way to the encoder. A 720p request
+// above 60 fps (90, or a goggle's "720p100", 120 on the wire: its lines
+// take 90 at most, 2026-11-17) runs 720p90 where the driver has it
+// (camera_has_720p90); a 960x540@60 request runs the binned mode where the
+// sensor enumerates it (camera_has_540p60). Anything else runs 1080p60,
+// the mode the AE and ISP tuning were validated in - a 720p60 request too:
+// the 720 rows at 60 are a crop of the picture the encoder cannot scale
+// (no scaler on the way to it either: the CVISP's output size only windows
+// it, 2026-11-18), and 1080p60 shows all of it.
 void platform_format(int *w, int *h, int *fps) {
     if (*w == 1280 && *h == 720 && *fps > 60 && camera_has_720p90()) { *fps = 90; return; }
+    if (*w == 960 && *h == 540 && *fps == 60 && camera_has_540p60()) return;
     *w = 1920; *h = 1080; *fps = 60;
 }
 int platform_fixed_format(void) { return 1; }
-int platform_sensor_fps(int fps) { return fps == 90 ? 90 : 60; }
+int platform_sensor_fps(int fps) { return fps == 90 ? 90 : 60; }   // 540p's sensor rate is its 60
 // The modes it runs, as a goggle asks for them: 1080p60, and with fpvOS
-// sc231ai's 720p modes 720p90. Not 1280x720@120 (the Ascents' "720p100"),
-// which it runs at 90, nor 720p60, which it runs as 1080p60: a goggle offers
-// no other.
+// sc231ai's modes 720p90 and the binned 960x540@60. Not 1280x720@120 (the
+// Ascents' "720p100"), which it runs at 90, nor 720p60, which it runs as
+// 1080p60: a goggle offers no other.
 const char *platform_modes(void) {
-    return camera_has_720p90() ? "1920x1080@60,1280x720@90" : "1920x1080@60";
+    if (camera_has_720p90())
+        return camera_has_540p60() ? "1920x1080@60,1280x720@90,960x540@60"
+                                   : "1920x1080@60,1280x720@90";
+    return camera_has_540p60() ? "1920x1080@60,960x540@60" : "1920x1080@60";
 }
 // The flight controller's UART: stock's ttyS1 (serial@1504000), which fpvOS's
 // device tree names serial1. None where the kernel has no such port (an image

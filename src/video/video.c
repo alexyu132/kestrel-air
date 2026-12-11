@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "radio/radio.h"
+#include "app/app.h"
 #include "app/config.h"
 #include "common/clock.h"
 #include "app/settings.h"
@@ -54,6 +55,7 @@ int width = 1920, height = 1080, fps = 100, src_fps = 100;   // fps: encoded, sr
 pthread_mutex_t venc_mtx = PTHREAD_MUTEX_INITIALIZER;
 volatile int venc_running, venc_kbps, venc_fps;
 volatile int venc_recreate;      // ours: tune_poll asks the read loop for a new channel
+volatile int venc_fallback_540;  // ours: the binned 540p faulted (encoder.c recover)
 int roi_cache[4] = { -1, -1, -1, -1 };
 volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
 volatile int busy;               // bit1 local backlog, bit2 link down,
@@ -295,6 +297,25 @@ static void *read_thread(void *arg) {
         }
         if (!venc_running) {
             if (shared.stream_pause) { usleep(20000); continue; }
+#ifdef KA_PLATFORM_AR9311
+            // The binned 960x540@60 faulted while streaming - no frames
+            // from it, or a second fault in a minute (encoder.c recover):
+            // fall back to 1080p60 once, here where its next channel
+            // would be made, instead of remaking the 540p channel until
+            // the fault count ends the process. Outside venc_mtx: the
+            // fallback reloads the camera drivers, and nothing in it
+            // takes the lock.
+            if (venc_fallback_540) {
+                venc_fallback_540 = 0;
+                // Unless the ground has already asked for another mode
+                // since the fault: that ask is the newer word.
+                if (width == 960 && height == 540) {
+                    app_fallback_1080("no frames, or repeated faults");
+                    roi_cache[0] = -1;
+                    continue;
+                }
+            }
+#endif
             ring_flush(1500);
             int tgt = radio_tgt_bitrate();
             tune_poll();       // ours: a corrected tune file counts at once
@@ -309,11 +330,19 @@ static void *read_thread(void *arg) {
             // deadlock or stall the radio thread beyond the create itself.
             pthread_mutex_lock(&venc_mtx);
             venc_recreate = 0;
-            int created = venc_create((int)(tgt * 0.8)) == 0;
-            if (created) venc_start();
+            int created = venc_create((int)(tgt * 0.8)) == 0 && venc_start() == 0;
             pthread_mutex_unlock(&venc_mtx);
             if (created) {
                 roi_update(1);
+#ifdef KA_PLATFORM_AR9311
+            } else if (width == 960 && height == 540) {
+                // The channel would not be made or started in the binned
+                // mode (capture dimensions, an encoder format, STREAMON):
+                // fall back to 1080p60 once - the next channel this loop
+                // makes is in it - rather than retrying 540p forever.
+                app_fallback_1080("encoder channel");
+                roi_cache[0] = -1;
+#endif
             } else {
                 usleep(100000);   // refused (a bad tune value?): not a busy loop
             }

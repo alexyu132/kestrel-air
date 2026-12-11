@@ -290,7 +290,7 @@ int venc_create(int kbps) {
     return 0;
 }
 
-void venc_start(void) {
+int venc_start(void) {
     ot_venc_start_param sp = { -1 };
     ot_mpp_chn src = { OT_ID_VPSS, 0, 0 }, dst = { OT_ID_VENC, 0, CHN };
     ss_mpi_venc_start_chn(CHN, &sp);
@@ -298,6 +298,7 @@ void venc_start(void) {
     venc_fd = ss_mpi_venc_get_fd(CHN);
     venc_running = 1;
     shared.venc_running = 1;
+    return 0;
 }
 
 void venc_stop_destroy(void) {

@@ -68,10 +68,13 @@ static void *apply_thread(void *arg) {
     int w = w0, h = h0, f = s[0x15];
     app_ch0_remap(&w, &h, &f);
     const int fixed = platform_fixed_format();
-    const int sw = fixed ? w : w0, sh = fixed ? h : h0, sf = fixed ? f : s[0x15];
+    int sw = fixed ? w : w0, sh = fixed ? h : h0, sf = fixed ? f : s[0x15];
     if (sw != cfg_get("ch0_width", 0) || sh != cfg_get("ch0_height", 0) || sf != cfg_get("ch0_fps", 0)) {
         video_send_stop();
-        app_set_sensor_res(w, h, f, cfg_get("angle", 0));
+        app_set_sensor_res(&w, &h, &f, cfg_get("angle", 0));
+        // The mode that runs, where the backend's are fixed: a 960x540@60
+        // that fell back to 1080p60 is stored and reported as 1080p60.
+        if (fixed) { sw = w; sh = h; sf = f; }
     }
     cfg_set("ch0_width", sw);
     cfg_set("ch0_height", sh);
@@ -195,13 +198,15 @@ static void set_chn_res(int chn, int w, int h, int fps) {
         if (w > 1920) { w = 1920; h = 1080; fps = 60; }     // the CV2004 is 1080p at most
         int rw = w, rh = h, rf = fps;
         app_ch0_remap(&rw, &rh, &rf);
-        // The mode that runs, on a backend with fixed modes (apply_thread).
+        video_send_stop();
+        app_set_sensor_res(&rw, &rh, &rf, cfg_get("angle", 0));
+        // The mode that runs, on a backend with fixed modes (apply_thread):
+        // stored after the restart, so a 960x540@60 that fell back to
+        // 1080p60 is stored and reported as 1080p60.
         if (platform_fixed_format()) { w = rw; h = rh; fps = rf; }
         cfg_set("ch0_width", w);
         cfg_set("ch0_height", h);
         cfg_set("ch0_fps", fps);
-        video_send_stop();
-        app_set_sensor_res(rw, rh, rf, cfg_get("angle", 0));
         video_send_start();
     } else if (chn == 1) {
         cfg_set("ch1_width", w);
