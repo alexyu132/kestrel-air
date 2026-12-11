@@ -204,12 +204,16 @@ int camera_has_720p90(void) {
     }
     return seen;
 }
-// 540p60: the whole array 2x2-binned, 960x540 at 60 (fpvOS sc231ai). The
+// 540p60: the whole array 2x2-binned at 60 (fpvOS sc231ai). The sensor
+// reports 1920x540 - the output-width lie that pads the binned line to
+// the ISP's one proven width (sc231ai-mode.h); the picture is the left
+// 960 columns, cropped at the encoder. The
 // mode parameter's existence says nothing about this mode - a driver with
 // the 720p modes and no binned one has it too - so ask the sensor subdevice
 // what it enumerates: fpvOS sc231ai lists every mode it has, whatever mode
 // it is loaded in, each an exact size with its rates. Only an exact
-// 960x540 at 1/60 counts. Once seen, kept, as 720p90 above: another mode
+// 1920x540 at 1/60 counts (the padded binned mode; a driver enumerating
+// the old bare 960x540 is the pre-pad build, whose ISP never starts). Once seen, kept, as 720p90 above: another mode
 // unloads the driver for a moment, and the info sent then would take the
 // mode off the goggle's menu. Not seen is not latched - the drivers may
 // not be loaded yet - so a driver without the mode is asked again at each
@@ -252,7 +256,7 @@ int camera_has_540p60(void) {
                 .which = V4L2_SUBDEV_FORMAT_ACTIVE,
             };
             if (ioctl(fd, VIDIOC_SUBDEV_ENUM_FRAME_SIZE, &s)) break;
-            found = s.min_width == 960 && s.max_width == 960 &&
+            found = s.min_width == 1920 && s.max_width == 1920 &&
                     s.min_height == 540 && s.max_height == 540;
         }
         if (found) {
@@ -260,7 +264,7 @@ int camera_has_540p60(void) {
             for (unsigned i = 0; i < 16 && !found; i++) {
                 struct v4l2_subdev_frame_interval_enum iv = {
                     .pad = 0, .index = i, .code = code.code,
-                    .width = 960, .height = 540,
+                    .width = 1920, .height = 540,
                     .which = V4L2_SUBDEV_FORMAT_ACTIVE,
                 };
                 if (ioctl(fd, VIDIOC_SUBDEV_ENUM_FRAME_INTERVAL, &iv)) break;
@@ -270,7 +274,7 @@ int camera_has_540p60(void) {
     }
     close(fd);
     if (!found)
-        has540_why("driver does not enumerate 960x540@60 on mbus code 0");
+        has540_why("driver does not enumerate padded 1920x540@60 on mbus code 0");
     else
         printf("camera: 540p60 enumerated by %s at %s\n", camera_sensor_name(), path);
     seen = found;

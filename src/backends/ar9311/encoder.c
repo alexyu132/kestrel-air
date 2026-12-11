@@ -516,13 +516,16 @@ int venc_create(int kbps) {
 		errno = EINVAL; return create_fail("unsupported camera/encoder format (camera)");
 	}
 	for (unsigned int j = 0; j < PLANES; j++) c_stride[j] = f->plane_fmt[j].bytesperline;
-	// The picture's columns: all of the capture's, or its centre `width`
-	// (the 720p rows). The binned 540p's capture is itself 960 wide: a
-	// wider one there is the front end not taking the binned lines as
-	// they are, not a picture to centre-crop - a mismatch, and the
+	// The picture's columns: all of the capture's, its centre `width`
+	// (the 720p rows), or its left `width` (the binned 540p: the sensor
+	// pads the 960-wide binned line to a reported 1920x540 for the ISP,
+	// sc231ai-mode.h, and the picture is the left 960 - the right half
+	// is whatever the sensor fills past its binned array, never coded).
+	// A 540p capture neither 960 nor 1920 wide is a mismatch, and the
 	// fallback's to answer.
 	if (f->height != (unsigned)height || f->width < (unsigned)width ||
-	    (height == 540 && f->width != (unsigned)width) || (unsigned)width % 16) {
+	    (height == 540 && f->width != 960 && f->width != 1920) ||
+	    (unsigned)width % 16) {
 		fprintf(stderr, "video: capture is %ux%u, the picture %dx%d\n",
 			f->width, f->height, width, height);
 		errno = EINVAL; return create_fail("capture dimensions");
@@ -531,7 +534,9 @@ int venc_create(int kbps) {
 	       f->width, f->height, c_stride[0], c_stride[1], c_stride[2],
 	       f->num_planes, width, height);
 	enc_w = (unsigned)width;
-	crop_x = (f->width - enc_w) / 2 & ~63u;
+	crop_x = height == 540 ? 0 : (f->width - enc_w) / 2 & ~63u;
+	if (height == 540 && f->width == 1920)
+		printf("video: 540p padded capture 1920x540, coding left 960 (crop_x 0)\n");
 	// The strips: the picture's CTU rows (64) shared out, the top ones a row
 	// more where they do not divide - 5, 4, 4 and 4 rows at 1080p (the last
 	// 248 lines), 6, 6 and 5, or 9 and 8; 3, 3 and 3 at 540p, capped at 3
