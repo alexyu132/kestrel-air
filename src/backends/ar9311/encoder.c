@@ -395,12 +395,31 @@ static int encoder_create(int k, const char *path, const struct v4l2_format *cf,
 		.field = V4L2_FIELD_NONE, .num_planes = 1,
 	};
 	if (checked(s->fd, VIDIOC_S_FMT, &ef, "encoder HEVC S_FMT")) return -1;
-	if (ef.fmt.pix_mp.width != enc_w || ef.fmt.pix_mp.height != s->h ||
+	// Wave5 coded frmsize step is 8: 960x540 comes back 960x544 (last
+	// strip 172 -> 176). Accept the aligned size and set the
+	// conformance window to the exact picture below; rejecting it
+	// made 540p60 deterministically unmakeable.
+	if (ef.fmt.pix_mp.width != (enc_w + 7) / 8 * 8 ||
+	    ef.fmt.pix_mp.height != (s->h + 7) / 8 * 8 ||
 	    ef.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_HEVC || ef.fmt.pix_mp.num_planes != 1) {
 		fprintf(stderr, "video: encoder coded format %ux%u fourcc %08x planes %u, wanted %ux%u HEVC 1\n",
 			ef.fmt.pix_mp.width, ef.fmt.pix_mp.height,
 			ef.fmt.pix_mp.pixelformat, ef.fmt.pix_mp.num_planes, enc_w, s->h);
 		errno = EINVAL; return create_fail("unsupported camera/encoder format (coded)");
+	}
+	if (ef.fmt.pix_mp.width != enc_w || ef.fmt.pix_mp.height != s->h) {
+		struct v4l2_selection sel = { .type = OUTPUT, .target = V4L2_SEL_TGT_CROP,
+			.r = { 0, 0, (int)enc_w, (int)s->h } };
+		if (checked(s->fd, VIDIOC_S_SELECTION, &sel, "encoder crop"))
+			return create_fail("unsupported camera/encoder format (crop)");
+		if (sel.r.width != (int)enc_w || sel.r.height != (int)s->h) {
+			fprintf(stderr, "video: encoder crop %dx%d, wanted %ux%u\n",
+				sel.r.width, sel.r.height, enc_w, s->h);
+			errno = EINVAL;
+			return create_fail("unsupported camera/encoder format (crop)");
+		}
+		printf("video: encoder coded %ux%u, conformance crop to %ux%u\n",
+		       ef.fmt.pix_mp.width, ef.fmt.pix_mp.height, enc_w, s->h);
 	}
 	struct v4l2_streamparm sp = { .type = OUTPUT };
 	sp.parm.output.timeperframe = (struct v4l2_fract) {1, (unsigned)src_fps};
