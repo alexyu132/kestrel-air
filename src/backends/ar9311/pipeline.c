@@ -125,6 +125,7 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
     if (strcmp(loaded_mode, want)) {
         printf("camera: sensor mode %s -> %s, reloading the camera drivers\n",
                loaded_mode[0] ? loaded_mode : "?", want);
+        fflush(stdout);  // stage marker before the reload script's own logs
         snprintf(cmd, sizeof(cmd), "ar9311-camera-load %s", want);
         if (system(cmd) != 0 || sensor_mode(loaded_mode, sizeof(loaded_mode)) ||
             strcmp(loaded_mode, want)) {
@@ -140,10 +141,24 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
     // then proceed without it - timing/angle/VBLANK reads fail and
     // log, but video through ar-cvisp + the encoder must not stay
     // down because a subdevice node is missing. Those two are fatal.
-    for (int i = 0; i < 20 && camera_sensor_probe(); i++) usleep(100000);
-    if (camera_sensor_probe())
+    int tries = 0;
+    while (tries < 50 && camera_sensor_probe()) { usleep(100000); tries++; }
+    if (tries)
+        printf("camera: sensor node appeared after %d00 ms of polling\n", tries);
+    if (camera_sensor_probe()) {
+        // Proven modes continue (video through ar-cvisp must not stay
+        // down for a missing subdevice node). The binned 540p is
+        // unproven and its failure signature is exactly this: graph
+        // incomplete, encoder waiting forever. Fail it here so the
+        // caller falls back to 1080p at once instead of stalling.
+        if (w == 960 && h == 540) {
+            fprintf(stderr, "camera: sensor node missing in 540p60 after reload - "
+                            "capture graph incomplete, failing the mode\n");
+            return -1;
+        }
         fprintf(stderr, "camera: sensor node missing after reload - continuing, "
                         "timing/angle/camera-lock unavailable until it appears\n");
+    }
     return ar9311_node("ar-cvisp", p, sizeof(p)) ||
         ar9311_node("C&M Wave5 VPU encoder", p, sizeof(p)) ? -1 : 0;
 }
