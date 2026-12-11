@@ -97,7 +97,7 @@ static int camera_up(int w, int h, int f, int sf, int angle) {
 // The encoder has to be stopped first (video_send_stop).
 //
 // One restart at a time: the ground's threads ask for a mode here, and so
-// does the video read loop when the binned 540p falls back (below) - two
+// does the video read loop when the native 540p falls back (below) - two
 // driver reloads at once would leave the sensor in neither mode.
 static pthread_mutex_t res_mtx = PTHREAD_MUTEX_INITIALIZER;
 static int pipeline_up(int w, int h, int sf, int angle) {
@@ -114,8 +114,8 @@ int app_set_sensor_res(int *w, int *h, int *fps, int angle) {
     int sf = platform_sensor_fps(*fps);
     if (pipeline_up(*w, *h, sf, angle)) {
 #ifdef KA_PLATFORM_AR9311
-        // The binned 960x540@60 is the one mode whose front end is
-        // unproven (960-wide lines into the VIF): a pipeline that cannot
+        // The native 960x540@60 is the one mode whose front end is
+        // unproven at 540 rows: a pipeline that cannot
         // be made in it - an old driver refusing the reload, a node that
         // never comes back - is not fatal. Back to 1080p60, in w/h/fps
         // too, so the caller stores and the goggle is told the mode that
@@ -147,7 +147,7 @@ up:
     return 0;
 }
 
-// The binned mode failed where the pipeline could not see it: the encoder
+// The native 540p mode failed where the pipeline could not see it: the encoder
 // channel would not be made in it, or no frames came from it (the read
 // loop's word, video/video.c). The same fallback as above, from wherever
 // the failure was found: 1080p60 running, stored, and sent to the ground
@@ -166,7 +166,7 @@ int app_fallback_1080(const char *why) {
     return r;
 }
 
-// One camera bring-up at boot or on the retry below. Ours with the binned
+// One camera bring-up at boot or on the retry below. Ours with the native 540p
 // mode: a 960x540@60 that cannot be made falls back to 1080p60 here, once,
 // stored - and w/h/f/sf say 1080p60 from then on, so the 30 s retry tries
 // 1080p60 alone and never re-asks for the 540p the fallback just gave up

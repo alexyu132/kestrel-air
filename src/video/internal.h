@@ -10,7 +10,7 @@ extern int width, height, fps, src_fps;      // fps: encoded, src_fps: sensor
 extern pthread_mutex_t venc_mtx;
 extern volatile int venc_running, venc_kbps, venc_fps;
 extern volatile int venc_recreate;           // tune_poll asks the read loop for a new channel
-extern volatile int venc_fallback_540;       // the binned 540p faulted: the read loop falls back to 1080p60
+extern volatile int venc_fallback_540;       // the native 540p faulted: the read loop falls back to 1080p60
 extern int roi_cache[4];
 extern volatile uint32_t left_frames;        // encoder backlog, as the drop thread sees it
 extern volatile int busy;                    // bit1 local backlog, bit2 link down,
@@ -38,7 +38,7 @@ typedef struct {
 int  lat_info(void);
 void tune_poll(void);
 int  venc_create(int kbps);
-int  venc_start(void);                       // -1: not started (the binned 540p; other modes exit in it)
+int  venc_start(void);                       // -1: not started (the native 540p; other modes exit in it)
 void venc_stop_destroy(void);
 void roi_update(int en);
 void set_venc_bitrate(int f, int kbps, int reason);

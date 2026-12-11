@@ -147,7 +147,7 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
         printf("camera: sensor node appeared after %d00 ms of polling\n", tries);
     if (camera_sensor_probe()) {
         // Proven modes continue (video through ar-cvisp must not stay
-        // down for a missing subdevice node). The binned 540p is
+        // down for a missing subdevice node). The native 540p is
         // unproven and its failure signature is exactly this: graph
         // incomplete, encoder waiting forever. Fail it here so the
         // caller falls back to 1080p at once instead of stalling.
@@ -204,21 +204,22 @@ int camera_has_720p90(void) {
     }
     return seen;
 }
-// 540p60: the whole array 2x2-binned at 60 (fpvOS sc231ai). The sensor
-// reports 1920x540 - the output-width lie that pads the binned line to
-// the ISP's one proven width (sc231ai-mode.h); the picture is the left
-// 960 columns, cropped at the encoder. The
+// 540p60: the centre 540 rows at 60, native 1920 wide, no binning
+// (fpvOS sc231ai; the binned and padded candidates are dead on
+// device). The announced picture is the centre 960 columns,
+// cropped at the encoder. The
 // mode parameter's existence says nothing about this mode - a driver with
-// the 720p modes and no binned one has it too - so ask the sensor subdevice
+// the 720p modes and no 540p mode has it too - so ask the sensor subdevice
 // what it enumerates: fpvOS sc231ai lists every mode it has, whatever mode
 // it is loaded in, each an exact size with its rates. Only an exact
-// 1920x540 at 1/60 counts (the padded binned mode; a driver enumerating
-// the old bare 960x540 is the pre-pad build, whose ISP never starts). Once seen, kept, as 720p90 above: another mode
+// 1920x540 at 1/60 counts (the native centre-rows mode; a driver
+// enumerating the old bare 960x540 is a binned build, whose ISP
+// never starts). Once seen, kept, as 720p90 above: another mode
 // unloads the driver for a moment, and the info sent then would take the
 // mode off the goggle's menu. Not seen is not latched - the drivers may
 // not be loaded yet - so a driver without the mode is asked again at each
 // info, an open and a few ioctls, as the readout below already is. Ours
-// with KA_SENSOR: the binned mode is fpvOS sc231ai's alone - a sensor
+// with KA_SENSOR: the 540p mode is fpvOS sc231ai's alone - a sensor
 // without a mode parameter (nt99235) runs 1080p60 alone and is never
 // offered 540p, whatever its driver enumerates.
 static void has540_why(const char *why) {
@@ -274,7 +275,7 @@ int camera_has_540p60(void) {
     }
     close(fd);
     if (!found)
-        has540_why("driver does not enumerate padded 1920x540@60 on mbus code 0");
+        has540_why("driver does not enumerate native 1920x540@60 on mbus code 0");
     else
         printf("camera: 540p60 enumerated by %s at %s\n", camera_sensor_name(), path);
     seen = found;
@@ -282,7 +283,7 @@ int camera_has_540p60(void) {
 }
 
 // A line is the active width and the horizontal blanking at the pixel rate
-// (SC231AI: 2240 / 151.2 MHz, 14.8 us in every mode - the binned 540p's
+// (SC231AI: 2240 / 151.2 MHz, 14.8 us in every mode - the 540p's
 // blanking grows to keep the line that long), all read from the sensor's
 // subdevice with the exposure the AE service last set.
 static uint32_t frame_lines;   // rows + vertical blanking, as last read
@@ -354,7 +355,7 @@ uint32_t ar9311_capture_lag_us(void) {
 }
 // The sensor reading out the picture's rows, top to bottom: the line time
 // above by the rows the subdevice reports - 16.0 ms at 1080p60, 8.0 ms in
-// the binned 540p60 (540 lines of the same 14.8 us).
+// the native 540p60 (540 lines of the same 14.8 us).
 uint32_t camera_readout_us(void) {
     uint32_t line, rows, exp;
     return ar9311_sensor_timing(&line, &rows, &exp) ? 0 : (uint32_t)(((uint64_t)line * rows + 500000) / 1000000);
@@ -369,7 +370,7 @@ int camera_rate_settable(void) {
 
 // Write the VBLANK for a frame period, clamped in lines to
 // [nominal_vts/1.0135, nominal_vts + 60 us] (camlock_vblank_for: the
-// binned 540p60's nominal VTS is still 1125 with 540 rows, so its
+// native 540p60's nominal VTS is still 1125 with 540 rows, so its
 // fastest blanking here is 570, never the driver floor's 30). Defence
 // in depth: the loop clamps the rate, this clamps the lines, the
 // driver clamps its range and reads the write back.

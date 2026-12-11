@@ -52,12 +52,12 @@ static int capture_running;
 // ground joins the strips again and shows a picture once all of them are in.
 #define STRIPS_MAX 4
 // The most strips the mode now runs: 4 in every mode, 540p included
-// (run 25; was 3 there). The binned 960x540 has 9 CTU rows, so 4
+// (run 25; was 3 there). The 960x540 picture has 9 CTU rows, so 4
 // strips share 3/2/2/2 CTU rows - coded 0-208, 176-336, 304-464 and
 // 432-540 with the 16-row overlap, joins at 192/320/448. Geometry
-// checked against the pad candidate: capture reported 1920x540,
-// enc_w 960, crop_x 0, strip offsets are y * c_stride (the padded
-// stride), every strip height even, last strip 108 rows coded as
+// checked against the native 540p path: capture 1920x540,
+// enc_w 960, crop_x 480 (centre), strip offsets y * c_stride +
+// crop_x, every strip height even, last strip 108 rows coded as
 // 112 with the conformance crop to 108 - the same alignment path
 // 540p whole pictures already take (544 -> 540). The ground joiner
 // is generic to 4 (StripLayout kMax 4, visible > overlap sums).
@@ -232,8 +232,8 @@ static void cleanup(void)
 }
 
 // A channel that cannot be made or started is fatal - except in the
-// binned 960x540@60, whose front end is unproven (960-wide lines into the
-// VIF, a 960-wide encoder source): there the partial channel is torn down
+// native 960x540@60, whose front end is unproven at 540 rows: there
+// the partial channel is torn down
 // and -1 returned, and the read loop falls back to 1080p60 once
 // (video/video.c, app_fallback_1080) instead of the process ending in a
 // mode the ground can ask for again. Every other mode exits as before.
@@ -253,7 +253,7 @@ static int create_fail(const char *what)
 // runs). More than RECOVER_MAX in a minute is no passing fault: exit. Called
 // with venc_mtx held, as every user of the fds holds it.
 //
-// In the binned 540p a fault before this channel has delivered a picture
+// In the native 540p a fault before this channel has delivered a picture
 // (no frames from the front end: the stall in get_frame, buffers in error,
 // the controls never starting), or a second fault inside the minute, is
 // the mode not working rather than a passing fault: the read loop is told
@@ -379,7 +379,7 @@ static int strip_kbps(int kbps, int k) {
 }
 
 // One encoder: the whole picture (k 0 alone) or strip k, `kbps` its share.
-// -1 where it could not be made in the binned 540p (create_fail has torn
+// -1 where it could not be made in the native 540p (create_fail has torn
 // the partial channel down); any other mode exits there.
 static int encoder_create(int k, const char *path, const struct v4l2_format *cf, int kbps) {
 	struct strip *s = &strip[k];
@@ -527,13 +527,14 @@ int venc_create(int kbps) {
 		errno = EINVAL; return create_fail("unsupported camera/encoder format (camera)");
 	}
 	for (unsigned int j = 0; j < PLANES; j++) c_stride[j] = f->plane_fmt[j].bytesperline;
-	// The picture's columns: all of the capture's, its centre `width`
-	// (the 720p rows), or its left `width` (the binned 540p: the sensor
-	// pads the 960-wide binned line to a reported 1920x540 for the ISP,
-	// sc231ai-mode.h, and the picture is the left 960 - the right half
-	// is whatever the sensor fills past its binned array, never coded).
-	// A 540p capture neither 960 nor 1920 wide is a mismatch, and the
-	// fallback's to answer.
+	// The picture's columns: all of the capture's, or its centre
+	// `width` (the 720p rows, and the native 540p: the sensor reads
+	// its centre 540 rows at the full 1920 width, no binning -
+	// sc231ai-mode.h - and the announced 960x540 picture is the
+	// centre 960 columns, the array's centre quarter. There is no
+	// CVISP scale-down to use: out_size2 is the half-size frame
+	// spelling, not a second output). A 540p capture neither 960
+	// nor 1920 wide is a mismatch, and the fallback's to answer.
 	if (f->height != (unsigned)height || f->width < (unsigned)width ||
 	    (height == 540 && f->width != 960 && f->width != 1920) ||
 	    (unsigned)width % 16) {
@@ -545,9 +546,9 @@ int venc_create(int kbps) {
 	       f->width, f->height, c_stride[0], c_stride[1], c_stride[2],
 	       f->num_planes, width, height);
 	enc_w = (unsigned)width;
-	crop_x = height == 540 ? 0 : (f->width - enc_w) / 2 & ~63u;
+	crop_x = (f->width - enc_w) / 2 & ~63u;
 	if (height == 540 && f->width == 1920)
-		printf("video: 540p padded capture 1920x540, coding left 960 (crop_x 0)\n");
+		printf("video: 540p native capture 1920x540, coding centre 960 (crop_x %u)\n", crop_x);
 	// The strips: the picture's CTU rows (64) shared out, the top ones a row
 	// more where they do not divide - 5, 4, 4 and 4 rows at 1080p (the last
 	// 248 lines), 6, 6 and 5, or 9 and 8; 3, 3 and 3 at 540p's 3, 3, 2, 2
@@ -654,8 +655,8 @@ int venc_create(int kbps) {
 }
 int venc_start(void) {
     enum v4l2_buf_type ct=CAPTURE,ot=OUTPUT;
-    // A STREAMON the front end refuses in the binned 540p - its lines
-    // never recognised - is create_fail's: torn down, -1, and the read
+    // A STREAMON the front end refuses in the native 540p is
+    // create_fail's: torn down, -1, and the read
     // loop falls back. Other modes exit there, as before.
     if (checked(capture_fd,VIDIOC_STREAMON,&ct,"camera STREAMON")) return -1;
     capture_running=1;
