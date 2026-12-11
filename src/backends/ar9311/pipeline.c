@@ -17,7 +17,7 @@
 
 static int capture_w = 1920, capture_h = 1080;   // the mode the pipeline was made for
 static int binned544;   // bench variant: next 540p loads sensor binned 960x544 (camera_binned544_set)
-static int debug540_variant;  // TEMPORARY debug540 variant 0-4 (camera_debug540_set); 0 = normal
+static int debug540_variant;  // TEMPORARY debug540 variant 0-5 (camera_debug540_set); 0 = normal
 static int debug540_pokes;    // TEMPORARY debug540 ratio/enable/outgeom presets, re-written at each 540p create (a driver reload resets the parameters)
 static int binning_filter_wanted;  // the Binning Filter toggle's state, for the debug540 BIN GATE variant
 static void debug540_write(const char *path, int value);       // TEMPORARY debug540
@@ -147,17 +147,21 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
     // sensor mode of the same name.
     // TEMPORARY debug540 variant overrides the Binned 544 toggle:
     // 1/2 scaler (2 also forces the binning_filter bit), 3 binned
-    // 544, 4 width-lie (binned declared 1920x544). 0 is normal.
+    // 544, 4 width-lie (binned declared 1920x544), 5 ROW-BIN
+    // (sensor rows binned only, 1920x540 full FOV, scaler halves
+    // width). 0 is normal.
     const int dbg = w == 960 && h == 540 ? debug540_variant : 0;
+    const int want_rowbin = dbg == 5;
     const int want_binned = w == 960 && h == 540 &&
-        (dbg ? dbg >= 3 : binned544);
+        (dbg ? (dbg == 3 || dbg == 4) : binned544);
     const int want_scaler = w == 960 && h == 540 && !want_binned;
     if (dbg)
         printf("camera: debug540 variant %d at this 540p selection\n", dbg);
-    snprintf(want, sizeof(want), "%s", want_binned ? "544p60" : "");
-    if (!want_binned) snprintf(want, sizeof(want), "%dp%d", h, rate);
+    if (want_rowbin) snprintf(want, sizeof(want), "rowbin540p60");
+    else if (want_binned) snprintf(want, sizeof(want), "544p60");
+    else snprintf(want, sizeof(want), "%dp%d", h, rate);
     snprintf(want_sensor, sizeof(want_sensor), "%s",
-             want_scaler ? "1080p60" : want);
+             want_rowbin ? "540p60" : want_scaler ? "1080p60" : want);
     if (sensor_mode(loaded_mode, sizeof(loaded_mode))) loaded_mode[0] = 0;
     if (strcmp(loaded_mode, want_sensor) ||
         scaler540_loaded() != want_scaler) {
@@ -341,10 +345,10 @@ static void debug540_write(const char *path, int value) {
     printf("camera: debug540 %s = %d (reads %s)\n", path, value, v);
 }
 void camera_debug540_set(int variant, int pokes) {
-    static const char *names[5] = {
-        "OFF (normal)", "SCALER", "BIN GATE", "BINNED 544", "WIDTH-LIE",
+    static const char *names[6] = {
+        "OFF (normal)", "SCALER", "BIN GATE", "BINNED 544", "WIDTH-LIE", "ROW-BIN",
     };
-    if (variant < 0 || variant > 4) variant = 0;
+    if (variant < 0 || variant > 5) variant = 0;
     debug540_variant = variant;
     debug540_pokes = pokes & 0x3f;
     printf("camera: debug540 variant %d %s (next 540p selection), pokes ratio %d enable %d outgeom %d\n",

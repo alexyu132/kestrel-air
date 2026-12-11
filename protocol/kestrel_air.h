@@ -169,7 +169,9 @@
                                // decides, scaler default), 1 scaler 2:1
                                // forced, 2 scaler + binning_filter bit,
                                // 3 binned 960x544 forced, 4 width-lie
-                               // (binned declared 1920x544). Pokes:
+                               // (binned declared 1920x544), 5 ROW-BIN
+                               // (sensor 0x3215=0x31 alone, 1920x540
+                               // full FOV, scaler halves width). Pokes:
                                // ratio preset bits 0-1, enable preset
                                // bits 2-3, out-geom preset bits 4-5,
                                // written to ar-cvisp's scaler_* params
