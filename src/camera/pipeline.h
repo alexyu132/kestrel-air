@@ -21,6 +21,8 @@ int  camera_has_864p120(void);
 int  camera_has_720p90(void);                 // ours: 720p at 90 fps (the P1's SC231AI rows), not 100
 int  camera_has_540p60(void);                 // ours: 960x540 at 60 fps (the P1's SC231AI at 1080p60, CVISP scaler 2:1 out)
 void camera_binning_filter_set(int on);       // ours: the ISP binning_filter gate (KA_CMD_BINNING_FILTER); off at every start
+void camera_codec_clock_set(int mhz);         // ours: Wave521C codec clock MHz (KA_CMD_CODEC_CLOCK); 0 = bootloader rate
+void camera_codec_clock_temp_check(int temp_x100); // temp log + 100 C revert while raised
 void camera_binned544_set(int on);            // ours: bench binned 960x544 at next 540p selection (KA_CMD_BINNED544); off = scaler
 void camera_debug540_set(int variant, int pokes); // TEMPORARY debug540 variant+pokes (KA_CMD_DEBUG540); 0 = normal
 int  camera_has_864p144(void);                // ours: and 864p144 (the OS02K10's 1536x864 window at 144 fps)

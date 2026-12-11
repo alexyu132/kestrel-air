@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "app/config.h"
+#include "camera/pipeline.h"
 #include "platform/platform.h"
 #include "app/state.h"
 #include "common/clock.h"
@@ -57,6 +58,7 @@ void *r_adc_thread(void *arg) {
     for (;;) {
         int t = platform_cpu_temp_x100();
         shared.cpu_temp_x100 = t;
+        if (t != INT_MIN) camera_codec_clock_temp_check(t);
         if (t != INT_MIN && t < 11000) shared.cpu_hot = t >= 9000;   // the LED warning, nothing else
         if (t != INT_MIN && t >= 11000) {
             printf("radio: SoC at %d.%02d C: rebooting\n", t / 100, t % 100);

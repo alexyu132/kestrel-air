@@ -179,6 +179,22 @@
                                // An air unit that takes it says
                                // debug540=1 in its info. 0x4f is the next
                                // free command (0x40..0x4e taken).
+#define KA_CMD_CODEC_CLOCK 0x52 // u16 LE MHz: the Wave521C codec clock
+                               // (VIDEO > Codec Clock; 0 = bootloader
+                               // rate, the default and today's
+                               // behaviour, else 300/400/500/600).
+                               // Vendor change_clock caps at 300
+                               // ("over signoff") and never changes
+                               // the mux; fpvOS wave5 codec_clock_mhz
+                               // writes sel/div directly (300=
+                               // adc600/2, 400=fix400, 500=fix500,
+                               // 600=adc600). Live, starts at 0 every
+                               // start, temperature logged while
+                               // raised and reverted to 300 at
+                               // 100 C. An air unit that takes it
+                               // says codecclock=1 in its info.
+                               // 0x52 is the next free command
+                               // (0x40..0x51 are taken).
 #define KA_CMD_RACE     0x4c // u8 rung 0/1/2, 0xff off: Race Mode's ladder
                                // (VIDEO > Race Mode; src/video/race.h). The
                                // ground computes a signal score and steps

@@ -384,6 +384,56 @@ static void camera_binning_filter_apply(int on) {
            on ? "on" : "off", v);
 }
 
+// The Wave521C codec clock (KA_CMD_CODEC_CLOCK, VIDEO > Codec Clock,
+// default 0 = bootloader rate): fpvOS wave5 codec_clock_mhz writes the
+// sel/div of register 0x0a104018 directly (300=adc600/2, 400=fix400,
+// 500=fix500, 600=adc600; vendor change_clock caps at 300 and never
+// changes the mux). Live single RMW in the kernel, old/new/readback in
+// dmesg. While raised, temperature is logged every 10 s (the adc
+// thread's check) and 100 C reverts to 300 MHz, below the 110 C reboot.
+static int codec_clock_mhz;
+static int codec_clock_temp_ticks;
+void camera_codec_clock_set(int mhz) {
+    if (mhz != 0 && mhz != 300 && mhz != 400 && mhz != 500 && mhz != 600) {
+        fprintf(stderr, "camera: codec clock %d MHz refused\n", mhz);
+        return;
+    }
+    const char *path = "/sys/module/wave5/parameters/codec_clock_mhz";
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        fprintf(stderr, "camera: codec clock %d MHz: %s unwritable (%m)\n",
+                mhz, path);
+        return;
+    }
+    fprintf(f, "%d\n", mhz);
+    if (fclose(f) != 0) {
+        fprintf(stderr, "camera: codec clock %d MHz: write refused (%m)\n",
+                mhz);
+        return;
+    }
+    codec_clock_mhz = mhz;
+    codec_clock_temp_ticks = 0;
+    char v[16] = "?";
+    f = fopen(path, "r");
+    if (f) { if (!fgets(v, sizeof(v), f)) v[0] = '?', v[1] = 0; fclose(f); }
+    v[strcspn(v, "\r\n")] = 0;
+    printf("camera: codec clock %d MHz (parameter reads %s)\n", mhz, v);
+}
+void camera_codec_clock_temp_check(int temp_x100) {
+    if (!codec_clock_mhz) return;
+    if (temp_x100 >= 10000 && codec_clock_mhz > 300) {
+        printf("camera: codec clock %d MHz at %d.%02d C: reverting to 300 MHz\n",
+               codec_clock_mhz, temp_x100 / 100, temp_x100 % 100);
+        camera_codec_clock_set(300);
+        return;
+    }
+    if (++codec_clock_temp_ticks >= 20) {   // the adc thread ticks 500 ms
+        codec_clock_temp_ticks = 0;
+        printf("camera: codec clock %d MHz, SoC %d.%02d C\n",
+               codec_clock_mhz, temp_x100 / 100, temp_x100 % 100);
+    }
+}
+
 // A line is the active width and the horizontal blanking at the pixel rate
 // (SC231AI: 2240 / 151.2 MHz, 14.8 us in every mode - the 540p's
 // blanking grows to keep the line that long), all read from the sensor's

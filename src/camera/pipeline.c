@@ -379,6 +379,8 @@ int camera_has_720p90(void) { return 0; }
 // Ours: 540p60 - the P1's CVISP scaler output; these sensors have none.
 int camera_has_540p60(void) { return 0; }
 void camera_binning_filter_set(int on) { (void)on; }
+void camera_codec_clock_set(int mhz) { (void)mhz; }
+void camera_codec_clock_temp_check(int temp_x100) { (void)temp_x100; }
 void camera_binned544_set(int on) { (void)on; }
 void camera_debug540_set(int variant, int pokes) { (void)variant; (void)pokes; }
 // Ours: no writable frame length on these sensors - no camera lock.

@@ -355,6 +355,7 @@ void dispatch(const uint8_t *p, int len) {
     // Binning Filter (u8 on/off): the ISP gate bit, live. Starts off;
     // only the ground's saved setting turns it on.
     case KA_CMD_BINNING_FILTER: if (len >= 2) camera_binning_filter_set(p[1] ? 1 : 0); break;
+    case KA_CMD_CODEC_CLOCK: if (len >= 3) camera_codec_clock_set(p[1] | (p[2] << 8)); break;
     // Binned 544 (u8 on/off): bench variant at the next 540p selection.
     case KA_CMD_BINNED544: if (len >= 2) camera_binned544_set(p[1] ? 1 : 0); break;
     // TEMPORARY debug540 (u8 variant, u8 pokes).
