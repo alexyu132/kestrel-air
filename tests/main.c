@@ -19,6 +19,7 @@ int main(void) {
     test_n3();
     test_genlock();
     test_ringcap();
+    test_camlock();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

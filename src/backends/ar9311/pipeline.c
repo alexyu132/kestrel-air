@@ -1,6 +1,7 @@
 // Linux owns sensor clocks, reset, CSI, ISP and capture buffers. The launcher
 // loads those drivers; this backend verifies the supported camera before use.
 #include "camera/pipeline.h"
+#include "camera/camlock_step.h"
 #include "backends/ar9311/camera.h"
 #include "camera/image.h"
 #include <dirent.h>
@@ -229,11 +230,12 @@ int ar9311_sensor_vblank(void)
     return (int)frame_lines - (int)frame_rows;
 }
 
-// Set the sensor's vertical blanking, in lines. The genlock actuator:
-// one line is ~14.6 us of frame period at 1080p60. Returns 0 or -1.
-// UNVERIFIED: whether the sc231ai driver takes this while streaming.
+// Set the sensor's vertical blanking, in lines. The genlock/N3/camera-
+// lock actuator: one line is ~14.8 us of frame period. The fpvOS sc231ai
+// driver takes this while streaming (writable VBLANK, read back there);
+// a driver without it (nt99235) refuses and the caller logs/faults.
 // Ours with KA_SENSOR: the sensor the launcher found, as the timing read
-// above; a driver without the control refuses and the caller logs it.
+// above.
 int ar9311_sensor_set_vblank(int vblank)
 {
     char path[128];
@@ -268,4 +270,35 @@ uint32_t ar9311_capture_lag_us(void) {
 uint32_t camera_readout_us(void) {
     uint32_t line, rows, exp;
     return ar9311_sensor_timing(&line, &rows, &exp) ? 0 : (uint32_t)(((uint64_t)line * rows + 500000) / 1000000);
+}
+
+// Camera lock's actuator (camera/camlock.c): only the SC231AI's driver
+// has a writable VBLANK. The NT99235's is read-only, so no lock there
+// and camlock=1 is not advertised for it (ground/reports.c).
+int camera_rate_settable(void) {
+    return !strcmp(camera_sensor_name(), "sc231ai");
+}
+
+// Write the VBLANK for a frame period, clamped in lines to
+// [nominal_vts/1.0135, nominal_vts + 60 us] (camlock_vblank_for: the
+// binned 540p60's nominal VTS is still 1125 with 540 rows, so its
+// fastest blanking here is 570, never the driver floor's 30). Defence
+// in depth: the loop clamps the rate, this clamps the lines, the
+// driver clamps its range and reads the write back.
+int camera_set_frame_period_us(double period_us, int nominal_fps, int *vblank_out) {
+    uint32_t line_ps, rows, exp;
+    if (!camera_rate_settable() || nominal_fps <= 0) return -1;
+    if (ar9311_sensor_timing(&line_ps, &rows, &exp)) return -1;
+    const double line_us = (double)line_ps / 1e6;
+    if (line_us <= 0) return -1;
+    const int nominal_vts = (int)(1e6 / nominal_fps / line_us + 0.5);
+    const int vblank = camlock_vblank_for(period_us, line_us, (int)rows, nominal_vts);
+    if (vblank < 0) return -1;
+    if (ar9311_sensor_set_vblank(vblank)) return -1;
+    // Readback at this layer too: the timing read's VBLANK is the
+    // driver's value, which its s_ctrl already verified in the sensor.
+    if (ar9311_sensor_timing(&line_ps, &rows, &exp)) return -1;
+    if (ar9311_sensor_vblank() != vblank) return -1;
+    if (vblank_out) *vblank_out = vblank;
+    return 0;
 }

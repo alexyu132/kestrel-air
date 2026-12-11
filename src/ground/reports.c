@@ -161,6 +161,15 @@ static void send_info(void) {
         len = 1 + snprintf(m + 1, sizeof(m) - 1,
                            "app=kestrel-air\nver=%s\nos=%s\nradio=%s\nkernel=%s\nstock=%s\n"
                            "board=%d\nmodel=%s\nsensor=%s\nhw=0x%02x\nradiofw=%s\n"
+                           /* Camera lock / genlock / TDD Phase trim the
+                            * sensor's VBLANK: only the SC231AI's driver
+                            * has it writable (the NT99235's is
+                            * read-only), so only it advertises them.
+                            * Advertising genlock=1 unconditionally was
+                            * the old lie: writes were refused, the loop
+                            * latched off, and the ground froze its
+                            * panel trim for a loop that never ran. */
+                           "%s"
                            /* Ring Cap (KA_CMD_RING_CAP) is in the shared
                             * video path, both backends: always advertised.
                             * It starts off; only the ground's saved
@@ -173,22 +182,21 @@ static void send_info(void) {
                             * only the ground's selection changes it. */
                            "%s"
 #ifdef KA_PLATFORM_AR9311
-                           /* The ground only sends KA_CMD_GENLOCK to an air
-                            * unit whose info says genlock=1 (DESIGN.md §3.2);
-                            * only the AR9311 build can trim VBLANK, so only
-                            * it advertises it. The same for KA_CMD_EARLY_
-                            * STRIP_FRAC: only the AR9311 build submits strips
-                            * early, so only it advertises earlyfrac=1. And
-                            * for KA_CMD_TDD_PHASE: the same VBLANK trim, so
-                            * only it advertises tddphase=1. */
-                           "genlock=1\n"
+                           /* Early Strip: only the AR9311 build submits
+                            * strips early, so only it advertises
+                            * earlyfrac=1. */
                            "earlyfrac=1\n"
-                           "tddphase=1\n"
 #endif
                            ,
                            KA_VERSION, os, radio, u.release, stock,
                            model_board_type(), model_name(), camera_sensor_name(), hw_ver,
                            strstr(fw, "open8030") ? "open8030" : "stock",
+#ifdef KA_PLATFORM_AR9311
+                           !strcmp(camera_sensor_name(), "sc231ai")
+                               ? "genlock=1\ntddphase=1\ncamlock=1\n" : "",
+#else
+                           "",
+#endif
                            strstr(fw, "open8030") ? "retxcap=1\n" : "");
         if (len > (int)sizeof(m)) len = sizeof(m);
         printf("ground: info:");

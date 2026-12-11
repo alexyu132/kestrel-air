@@ -12,6 +12,7 @@
 // With --imu the last slice of each picture carries, after the slice, the IMU
 // samples taken since the previous picture as suffix-SEI NAL units (imu.c).
 #include "video/video.h"
+#include "camera/camlock.h"
 #include "video/internal.h"
 #include "video/ring.h"
 #include "video/ringcap.h"
@@ -423,7 +424,12 @@ static void *read_thread(void *arg) {
             memmove(payload, payload + stash_len, f.len);
         }
         stash_len = 0;
-        if (slice_idx == 0) seq++;
+        if (slice_idx == 0) {
+            seq++;
+            // Camera lock's phase sample: this picture's capture time.
+            // A no-op while no grid is held (the default).
+            camlock_capture(f.pts);
+        }
 
         // Ours: after the picture's last slice, the IMU samples as SEI NAL
         // units. plen is what goes on the radio; len stays the video's own.

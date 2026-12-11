@@ -7,6 +7,7 @@
 #include "app/app.h"
 #include "video/video.h"
 #include "camera/image.h"
+#include "camera/camlock.h"
 #include "imu/imu.h"
 #include "ground/ground.h"
 #include "unit/board.h"
@@ -139,6 +140,7 @@ int app_set_sensor_res(int *w, int *h, int *fps, int angle) {
 up:
 #endif
     video_set_format(*w, *h, *fps, sf);
+    camlock_nominal_fps(sf);   // the new pipeline runs its mode's rate
     image_restart(sf, angle);
     puts("app: new output size, done");
     pthread_mutex_unlock(&res_mtx);
@@ -225,6 +227,7 @@ int app_run(volatile sig_atomic_t *keep_running) {
     board_start();
 
     int camera = camera_try(&w, &h, &f, &sf, angle, "camera at boot") == 0;
+    camlock_nominal_fps(sf);   // the mode running now, for camera lock
     if (!camera) {
         atomic_store(&shared.camera_failed, 1);
         fprintf(stderr, "app: camera failed: no video; the radio and the pair key still run, the camera tried again every %d s\n",

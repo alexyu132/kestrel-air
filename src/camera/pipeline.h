@@ -23,3 +23,12 @@ int  camera_has_540p60(void);                 // ours: 960x540 at 60 fps (the P1
 int  camera_has_864p144(void);                // ours: and 864p144 (the OS02K10's 1536x864 window at 144 fps)
 int  camera_sensor_probe(void);               // ours: find the sensor before the first pipeline
 uint32_t camera_readout_us(void);             // ours: the sensor's readout of the picture's rows, us
+// Ours: camera lock's actuator (camera/camlock.c). rate_settable: this
+// sensor's frame length can be written while streaming (the P1's SC231AI
+// through fpvOS's writable-VBLANK driver; the NT99235 and the HiSilicon
+// sensors cannot). set_frame_period_us writes the VBLANK for a frame
+// period, clamped to [nominal/1.0135, nominal + 60 us] in lines (the
+// binned 540p trap) and read back by the driver; *vblank_out (where
+// given) is the VBLANK written. 0 when written, -1 when refused.
+int camera_rate_settable(void);
+int camera_set_frame_period_us(double period_us, int nominal_fps, int *vblank_out);

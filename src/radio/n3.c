@@ -9,6 +9,7 @@
 #include "common/clock.h"
 #include "radio/frameclock.h"
 #include "radio/genlock.h"
+#include "camera/camlock.h"
 #include "radio/n3_math.h"
 #include "video/video.h"
 #ifdef KA_PLATFORM_AR9311
@@ -81,7 +82,8 @@ static void *n3_thread(void *arg) {
          * then, and this loop has no trim applied while it stands down
          * (see below), so there is nothing of ours to restore. */
         if (!enabled) {
-            if ((n3_applied || n3_base_vblank >= 0) && !frameclock_genlock_driving()) {
+            if ((n3_applied || n3_base_vblank >= 0) && !frameclock_genlock_driving() &&
+                !camlock_active()) {
                 if (n3_base_vblank >= 0 && n3_applied) {
 #ifdef KA_PLATFORM_AR9311
                     ar9311_sensor_set_vblank(n3_base_vblank);
@@ -100,9 +102,10 @@ static void *n3_thread(void *arg) {
          * touching VBLANK (no base to learn, no trim to apply). The
          * ground stops sending genlock errors while N3 is on, so this
          * lasts at most genlock's 5 s timeout after a handover. */
-        if (frameclock_genlock_driving()) {
+        if (frameclock_genlock_driving() || camlock_active()) {
             if (!n3_stood_down) {
-                printf("n3: standing down, genlock is driving the camera VTS\n");
+                printf("n3: standing down, %s is driving the camera VTS\n",
+                       camlock_active() ? "camera lock" : "genlock");
                 n3_stood_down = 1;
             }
             continue;

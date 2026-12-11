@@ -13,15 +13,19 @@
  *   - no command for 5 s (or enable(0)): restore the base VBLANK, zero
  *     the trim, and wait. The loop never steps the phase.
  *
- * UNVERIFIED: whether the sc231ai driver accepts VBLANK writes while
- * streaming (ar9311_sensor_set_vblank). If it refuses, the loop logs and
- * disables itself; the ground then sees a static error and must fall back
- * to ClockLock alone (no step, no black screen).
+ * The fpvOS sc231ai driver accepts VBLANK writes while streaming
+ * (writable VBLANK, read back in the driver); the NT99235's does not,
+ * and genlock=1 is no longer advertised for it. If a write is refused
+ * the loop logs and disables itself; the ground then sees a static
+ * error and must fall back to ClockLock alone (no step, no black
+ * screen). Camera lock owns the VTS while it holds a grid: this loop
+ * stands down then, exactly as it does for N3.
  */
 #include "radio/genlock.h"
 
 #include "common/clock.h"
 #include "radio/n3.h"
+#include "camera/camlock.h"
 #ifdef KA_PLATFORM_AR9311
 #include "backends/ar9311/camera.h"
 #endif
@@ -69,10 +73,11 @@ static void *gl_thread(void *arg)
          * off a clean VBLANK. The restore below only writes when this
          * loop itself applied a trim, so it cannot clobber N3's. */
         int n3_on = frameclock_n3_enabled();
-        if (!enabled || !at || now - at > GL_ERR_TIMEOUT_US || n3_on) {
+        int camlock_on = camlock_active();
+        if (!enabled || !at || now - at > GL_ERR_TIMEOUT_US || n3_on || camlock_on) {
             /* Disengaged: restore the base VBLANK once, then idle. */
             if (gl_applied || gl_base_vblank >= 0) {
-                if (gl_base_vblank >= 0 && gl_applied) {
+                if (gl_base_vblank >= 0 && gl_applied && !camlock_on) {
 #ifdef KA_PLATFORM_AR9311
                     ar9311_sensor_set_vblank(gl_base_vblank);
 #endif

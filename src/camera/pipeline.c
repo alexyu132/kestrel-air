@@ -378,6 +378,12 @@ int camera_has_864p120(void) {
 int camera_has_720p90(void) { return 0; }
 // Ours: 540p60 - the P1's binned mode; these sensors have no such mode.
 int camera_has_540p60(void) { return 0; }
+// Ours: no writable frame length on these sensors - no camera lock.
+int camera_rate_settable(void) { return 0; }
+int camera_set_frame_period_us(double period_us, int nominal_fps, int *vblank_out) {
+    (void)period_us; (void)nominal_fps; (void)vblank_out;
+    return -1;
+}
 
 int camera_has_864p144(void) {
     static int known[] = { -1, -1 };

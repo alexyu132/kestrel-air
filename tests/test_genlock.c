@@ -17,6 +17,8 @@
 
 /* Stand-in for radio/n3.c's frameclock_n3_enabled: N3 off. */
 int frameclock_n3_enabled(void) { return 0; }
+/* Stand-in for camera/camlock.c's camlock_active: no grid held. */
+int camlock_active(void) { return 0; }
 
 void test_genlock(void)
 {

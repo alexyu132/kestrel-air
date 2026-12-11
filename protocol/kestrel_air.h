@@ -118,6 +118,20 @@
                                // a ground that never sends it leaves today's
                                // behaviour. 0x4a is the next free command
                                // (0x40..0x49 are taken).
+#define KA_CMD_CAM_LOCK 0x4b // u8 enable, u32 LE period_q8 (a frame of the ground's
+                               // screen grid, us x 256), u32 LE anchor_low (the low
+                               // 32 bits of a capture time on that grid, us on the
+                               // air clock): camera lock - the air unit holds its
+                               // captures on the grid by trimming the sensor's frame
+                               // length (VBLANK), at most ten writes a second, and
+                               // restores the nominal rate after 30 s of silence or
+                               // on link loss. An air unit that takes it says
+                               // camlock=1 in its info (KA_MSG_INFO; the SC231AI
+                               // only, whose driver has a writable VBLANK); it
+                               // starts off at every start, so a ground that never
+                               // sends it leaves today's behaviour. 0x4b is the next
+                               // free command (0x40..0x4a are taken; upstream's
+                               // camera lock is 0x46, our Early Strip).
 
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f
