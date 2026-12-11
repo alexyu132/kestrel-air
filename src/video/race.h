@@ -1,0 +1,75 @@
+// Race Mode (VIDEO > Race Mode, KA_CMD_RACE): the rung table, the
+// share math and the air-local guard as pure logic the host tests can
+// drive (tests/test_race.c), like video/ringcap.h. video.c owns the
+// state and threads; radio.c owns the profile/retx requests.
+//
+// Rungs (design steps 1-2; R3/R4 later): R0 Race share 50% resend
+// cap 2/off 4, R1 Cruise 42% cap 3/off 4 focus QP, R2 Weak 36%
+// cap 4/off 2 focus QP (MCS/width caps are ground-led). Ring Cap
+// 8 ms at every rung. Partial-picture concealment is design step 3
+// and is NOT here.
+#pragma once
+#include <stdint.h>
+
+typedef struct {
+    int share_permille;   // of the MCS-table throughput
+    int retx_cap_frames;
+    int retx_off_frames;
+    int focus_qp;
+    int ring_cap_ms;
+} race_rung;
+static const race_rung race_rungs[3] = {
+    {500, 2, 4, 0, 8},   // R0 Race
+    {420, 3, 4, 1, 8},   // R1 Cruise
+    {360, 4, 2, 1, 8},   // R2 Weak
+};
+
+// Today's share (strategy 0) as permille, the ceiling race never
+// raises above: MCS -2 35% x82, -1 50% x82, >=0 70% x82.
+static inline int race_base_permille(int mcs) {
+    return mcs <= -2 ? 287 : mcs == -1 ? 410 : 574;
+}
+
+// The rung's share at this MCS, guard trim applied (permille of the
+// rung share, floor 700): never above today's share at low MCS,
+// never above the rung. Max Bitrate and the 40 Mbps ceiling are
+// applied by the caller after, unchanged.
+static inline int race_share_permille(int rung, int mcs, int trim_permille) {
+    if (rung < 0 || rung > 2) return 0;
+    int share = race_rungs[rung].share_permille;
+    const int base = race_base_permille(mcs);
+    if (share > base) share = base;
+    if (trim_permille < 700) trim_permille = 700;
+    if (trim_permille > 1000) trim_permille = 1000;
+    return share * trim_permille / 1000;
+}
+
+// Air-local guard: reacts to queue pressure the ground's 100 ms
+// score cannot see yet (retx-busy + ring head age/depth), trimming
+// the share in steps. Rate-limited (one step per 500 ms: every trim
+// retriggers the encoder's 0.7x drop, so steps must be sparse),
+// floor 700 permille, slow recovery. Never raises above the rung.
+typedef struct {
+    int trim_permille;      // 700..1000
+    uint64_t last_step_ms;
+} race_guard;
+
+static inline int race_guard_eval(race_guard *g, int64_t head_age_us, int depth,
+                                  int retx_busy, int retx_flag_fresh,
+                                  uint64_t now_ms) {
+    if (!g->trim_permille) g->trim_permille = 1000;
+    const int pressure = head_age_us > 8000 || depth >= 8 ||
+                         retx_busy >= 2 || (retx_busy >= 1 && retx_flag_fresh);
+    if (now_ms - g->last_step_ms < 500) return g->trim_permille;
+    if (pressure && g->trim_permille > 700) {
+        g->trim_permille -= 100;
+        if (g->trim_permille < 700) g->trim_permille = 700;
+        g->last_step_ms = now_ms;
+    } else if (!pressure && g->trim_permille < 1000 &&
+               head_age_us < 4000 && depth < 4 && !retx_busy) {
+        g->trim_permille += 50;
+        if (g->trim_permille > 1000) g->trim_permille = 1000;
+        g->last_step_ms = now_ms;
+    }
+    return g->trim_permille;
+}

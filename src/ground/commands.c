@@ -244,7 +244,7 @@ void dispatch(const uint8_t *p, int len) {
     // A kestrel-gnd's own command (it sends one in every link-up's handshake):
     // the ground on this link may ask for strips again, later than a stock one
     // would have shown itself.
-    if (id >= KA_CMD_MAX_KBPS && id <= KA_CMD_CAM_LOCK) video_strips_kestrel_ground();
+    if (id >= KA_CMD_MAX_KBPS && id <= KA_CMD_RACE) video_strips_kestrel_ground();
     switch (id) {
     case 0x01: if (len < 5) { puts("ground: argument missing"); break; }
                cfg_set("scenes", v); cfg_save(); image_set_scene(v); break;
@@ -349,6 +349,8 @@ void dispatch(const uint8_t *p, int len) {
     // sends it as a u32 still lands the index in the first byte).
     case KA_CMD_LINK_PROFILE: if (len >= 2) radio_set_link_profile(p[1]); break;
     // Camera lock: u8 enable, u32 LE period_q8, u32 LE anchor_low.
+    // Race Mode rung (u8 0/1/2, 0xff off), refreshed at 1 Hz.
+    case KA_CMD_RACE: if (len >= 2) video_race_set(p[1]); break;
     case KA_CMD_CAM_LOCK:
         if (len >= 10) camlock_set(p[1] ? 1 : 0, (uint32_t)u32at(p + 2), (uint32_t)u32at(p + 6));
         break;

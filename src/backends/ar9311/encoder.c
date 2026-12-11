@@ -373,8 +373,11 @@ static int encoder_create(int k, const char *path, const struct v4l2_format *cf,
 		const unsigned off = (j ? s->y / 2 : s->y) * c_stride[j] + (j ? crop_x / 2 : crop_x);
 		if (ef.fmt.pix_mp.plane_fmt[j].bytesperline != f->plane_fmt[j].bytesperline ||
 		    off + ef.fmt.pix_mp.plane_fmt[j].sizeimage > camera[0][j].size) {
-			fprintf(stderr, "encoder substituted stride or requires a larger source buffer\n");
-			errno = EINVAL; return create_fail("unsupported camera/encoder format");
+			fprintf(stderr, "video: encoder plane %u stride %u vs camera %u, needs %u+%u of %u\n",
+				j, ef.fmt.pix_mp.plane_fmt[j].bytesperline,
+				f->plane_fmt[j].bytesperline, off,
+				ef.fmt.pix_mp.plane_fmt[j].sizeimage, camera[0][j].size);
+			errno = EINVAL; return create_fail("unsupported camera/encoder format (stride/size)");
 		}
 	}
 	ef = (struct v4l2_format) { .type = CAPTURE };
@@ -385,8 +388,10 @@ static int encoder_create(int k, const char *path, const struct v4l2_format *cf,
 	if (checked(s->fd, VIDIOC_S_FMT, &ef, "encoder HEVC S_FMT")) return -1;
 	if (ef.fmt.pix_mp.width != enc_w || ef.fmt.pix_mp.height != s->h ||
 	    ef.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_HEVC || ef.fmt.pix_mp.num_planes != 1) {
-		fprintf(stderr, "encoder substituted coded format\n");
-		errno = EINVAL; return create_fail("unsupported camera/encoder format");
+		fprintf(stderr, "video: encoder coded format %ux%u fourcc %08x planes %u, wanted %ux%u HEVC 1\n",
+			ef.fmt.pix_mp.width, ef.fmt.pix_mp.height,
+			ef.fmt.pix_mp.pixelformat, ef.fmt.pix_mp.num_planes, enc_w, s->h);
+		errno = EINVAL; return create_fail("unsupported camera/encoder format (coded)");
 	}
 	struct v4l2_streamparm sp = { .type = OUTPUT };
 	sp.parm.output.timeperframe = (struct v4l2_fract) {1, (unsigned)src_fps};
@@ -472,8 +477,9 @@ int venc_create(int kbps) {
 	if (checked(capture_fd, VIDIOC_G_FMT, &cf, "camera G_FMT")) return -1;
 	struct v4l2_pix_format_mplane *f = &cf.fmt.pix_mp;
 	if (f->pixelformat != V4L2_PIX_FMT_YUV420M || f->num_planes != PLANES) {
-		fprintf(stderr, "camera must provide three-plane YUV420M\n");
-		errno = EINVAL; return create_fail("unsupported camera/encoder format");
+		fprintf(stderr, "video: camera format %ux%u fourcc %08x planes %u, wanted YUV420M %d planes\n",
+			f->width, f->height, f->pixelformat, f->num_planes, PLANES);
+		errno = EINVAL; return create_fail("unsupported camera/encoder format (camera)");
 	}
 	for (unsigned int j = 0; j < PLANES; j++) c_stride[j] = f->plane_fmt[j].bytesperline;
 	// The picture's columns: all of the capture's, or its centre `width`
@@ -836,7 +842,7 @@ void roi_update(int on) {
     static int side = -1;
     if (side < 0) { side = env_int("KA_FOCUS_QP", 6); side = side < 1 ? 1 : side > 25 ? 25 : side; }
     const int mode = cfg_get("ch0_focus_en", 0);
-    const int want = mode == 1 || (mode == 0 && on && radio_mcs() < 1) ? side : 0;
+    const int want = mode == 1 || video_race_focus() || (mode == 0 && on && radio_mcs() < 1) ? side : 0;
     if (want == side_qp_now) return;
     for (int k = 0; k < nstrips; k++)
         if (strip[k].fd >= 0 && set_control(strip[k].fd, V4L2_CID_WAVE5_SIDE_QP, want)) {

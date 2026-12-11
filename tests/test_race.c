@@ -1,0 +1,39 @@
+// Race Mode rung table, share derating and air-local guard
+// (src/video/race.h).
+#include "check.h"
+#include "video/race.h"
+
+void test_race(void) {
+    // Table is the design's R0-R2.
+    CHECK(race_rungs[0].share_permille == 500 && race_rungs[0].retx_cap_frames == 2 &&
+          race_rungs[0].retx_off_frames == 4 && !race_rungs[0].focus_qp);
+    CHECK(race_rungs[1].share_permille == 420 && race_rungs[1].retx_cap_frames == 3 &&
+          race_rungs[1].focus_qp);
+    CHECK(race_rungs[2].share_permille == 360 && race_rungs[2].retx_cap_frames == 4 &&
+          race_rungs[2].retx_off_frames == 2 && race_rungs[2].focus_qp);
+    CHECK(race_rungs[0].ring_cap_ms == 8 && race_rungs[2].ring_cap_ms == 8);
+    // Share never raises above today at low MCS.
+    CHECK(race_share_permille(0, 8, 1000) == 500);
+    CHECK(race_share_permille(0, -1, 1000) == 410);
+    CHECK(race_share_permille(0, -2, 1000) == 287);
+    CHECK(race_share_permille(2, -2, 1000) == 287);
+    CHECK(race_share_permille(1, 0, 1000) == 420);
+    // Trim applies, floored at 700.
+    CHECK(race_share_permille(0, 8, 700) == 350);
+    CHECK(race_share_permille(0, 8, 100) == 350);
+    CHECK(race_share_permille(0, 8, 5000) == 500);
+    CHECK(race_share_permille(-1, 8, 1000) == 0);
+    // Guard: pressure steps down at most once per 500 ms to 700,
+    // clean recovers slowly, never above 1000.
+    race_guard g = {0, 0};
+    CHECK(race_guard_eval(&g, 20000, 0, 0, 0, 1000) == 900);
+    CHECK(race_guard_eval(&g, 20000, 0, 0, 0, 1100) == 900);   // rate limit
+    CHECK(race_guard_eval(&g, 20000, 0, 0, 0, 1500) == 800);
+    CHECK(race_guard_eval(&g, 0, 12, 0, 0, 2000) == 700);
+    CHECK(race_guard_eval(&g, 0, 12, 0, 0, 2500) == 700);      // floor
+    CHECK(race_guard_eval(&g, 1000, 1, 0, 0, 3000) == 750);    // recovery
+    CHECK(race_guard_eval(&g, 1000, 1, 1, 0, 3500) == 750);    // busy holds
+    CHECK(race_guard_eval(&g, 1000, 1, 1, 1, 4000) == 700); // busy+flag: pressure (700 floor via step)
+    race_guard g2 = {1000, 0};
+    CHECK(race_guard_eval(&g2, 1000, 1, 0, 0, 1000) == 1000);  // clean, no raise
+}

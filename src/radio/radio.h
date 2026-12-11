@@ -49,7 +49,10 @@ void radio_relay_update(const uint8_t *b, int n);
 void radio_set_max_kbps(int kbps);         // the goggle's cap on the video bitrate, 0 = none (sky cmd 0x40)
 void radio_bandwidth_request(int gear);   // video link TX bandwidth, 0..5 = 1.25..40 MHz (sky cmd 0x24)
 void radio_set_max_bw(int mhz);           // the goggle's cap on the video link bandwidth, 20 or 40 MHz (sky cmd 0x41)
-void radio_set_link_profile(int profile); // the goggle's Link Profile (0 low latency, 1 balanced,
+void radio_set_link_profile(int profile);
+void radio_race_rung(int rung);    // Race Mode: LOW LATENCY + the rung's resend cap (deduped)
+void radio_race_off(void);         // Race Mode off: manual profile back, resend override cleared
+void radio_retx_snapshot(int *busy, int *flag_fresh);  // non-destructive, for the race guard // the goggle's Link Profile (0 low latency, 1 balanced,
                                           // 2 quality) on this unit's Open8030 radio (sky cmd 0x4a):
                                           // only its resend cap differs; refused/logged without one
 int radio_bw40_enabled(void);   // the step up to 40 MHz is on (KA_BW40=1)

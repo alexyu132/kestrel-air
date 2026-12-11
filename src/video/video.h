@@ -30,6 +30,10 @@ void video_set_early_strip_frac(int frac);   // KA_CMD_EARLY_STRIP_FRAC: the ear
 void video_set_ring_cap(int ms);   // KA_CMD_RING_CAP: the packet ring's age cap, ms
 // (0: off, today's depth-only bound; else 4 or 8); live, from the next slice
 int  video_ring_cap_ms(void);      // the cap now, for the 5 s timing lines
+void video_race_set(int rung);     // KA_CMD_RACE: rung 0/1/2, 0xff off (manual restored)
+int  video_race_rung(void);        // the rung now, -1 off (5 s lines)
+int  video_race_trim(void);        // air-local guard trim, permille (1000 none)
+int  video_race_focus(void);       // race forces focus QP (R1/R2)
 int  video_send_window(void);      // unacknowledged video writes allowed: --bb-window,
 // raised to 4 while Ring Cap is on (write_nowait under the same toggle)
 void video_strips_link(int up);          // the link lost / found: strips the next ground's to ask for

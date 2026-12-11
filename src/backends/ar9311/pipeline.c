@@ -11,6 +11,7 @@
 #include <linux/videodev2.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -28,11 +29,33 @@ const char *camera_sensor_name(void) {
     return name;
 }
 
+// Node lookup by sysfs name. The sensor's subdevice name is its
+// driver's ("<driver> <bus>" expected), but on the real unit that
+// exact form found 0 nodes (2026-12-10 device log) while ml-aed saw
+// the SC231AI - so match the sensor case-insensitively, as a prefix
+// or contained, and on failure log every name present (rate-limited
+// per name) so the next bench names the actual convention instead
+// of repeating "found 0".
+static int sensor_name_match(const char *v, const char *name) {
+    const size_t len = strlen(name);
+    if (!strcasecmp(v, name)) return 1;
+    if (!strncasecmp(v, name, len) && (v[len] == ' ' || v[len] == '-' || v[len] == '_'))
+        return 1;
+    // Contained, e.g. a bus-qualified or vendor-prefixed entity name.
+    for (const char *s = v; *s; s++)
+        if (!strncasecmp(s, name, len)) return 1;
+    return 0;
+}
 int ar9311_node(const char *name, char *path, size_t size) {
     DIR *d = opendir("/sys/class/video4linux");
     struct dirent *e;
     int n = 0;
-    if (!d) return -1;
+    char seen[512] = "";
+    if (!d) {
+        fprintf(stderr, "camera: /sys/class/video4linux unreadable (%m)\n");
+        return -1;
+    }
+    const int sensor = !strcmp(name, camera_sensor_name());
     while ((e = readdir(d))) {
         char p[512], v[128];
         snprintf(p, sizeof(p), "/sys/class/video4linux/%s/name", e->d_name);
@@ -40,8 +63,14 @@ int ar9311_node(const char *name, char *path, size_t size) {
         if (!f) continue;
         if (fgets(v, sizeof(v), f)) {
             v[strcspn(v, "\r\n")] = 0;
-            size_t len = strlen(name);
-            if (!strcmp(v, name) || (!strcmp(name, camera_sensor_name()) && !strncmp(v, name, len) && v[len] == ' ')) {
+            if (seen[0] && strlen(seen) < sizeof(seen) - 140)
+                strncat(seen, ", ", sizeof(seen) - strlen(seen) - 1);
+            if (strlen(seen) < sizeof(seen) - 140) {
+                strncat(seen, e->d_name, sizeof(seen) - strlen(seen) - 1);
+                strncat(seen, "=", sizeof(seen) - strlen(seen) - 1);
+                strncat(seen, v, sizeof(seen) - strlen(seen) - 1);
+            }
+            if (!strcmp(v, name) || (sensor && sensor_name_match(v, name))) {
                 if (snprintf(path, size, "/dev/%s", e->d_name) >= (int)size) n = 2;
                 else n++;
             }
@@ -49,7 +78,17 @@ int ar9311_node(const char *name, char *path, size_t size) {
         fclose(f);
     }
     closedir(d);
-    if (n != 1) fprintf(stderr, "camera: expected one %s node, found %d\n", name, n);
+    if (n != 1) {
+        static char last_name[64];
+        static int last_n = -1;
+        fprintf(stderr, "camera: expected one %s node, found %d\n", name, n);
+        if (strcmp(last_name, name) || last_n != n) {
+            snprintf(last_name, sizeof(last_name), "%s", name);
+            last_n = n;
+            fprintf(stderr, "camera: video4linux nodes present: %s\n",
+                    seen[0] ? seen : "(none)");
+        }
+    }
     return n == 1 ? 0 : -1;
 }
 int camera_sensor_probe(void) { char p[128]; return ar9311_node(camera_sensor_name(), p, sizeof(p)); }
@@ -95,7 +134,17 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
         image_apply_all();
     }
     capture_w = w; capture_h = h;
-    return camera_sensor_probe() || ar9311_node("ar-cvisp", p, sizeof(p)) ||
+    // The sensor subdevice node can lag the driver reload (async
+    // registration) and its name convention on the real unit found 0
+    // nodes while ml-aed saw the sensor (2026-12-10): retry briefly,
+    // then proceed without it - timing/angle/VBLANK reads fail and
+    // log, but video through ar-cvisp + the encoder must not stay
+    // down because a subdevice node is missing. Those two are fatal.
+    for (int i = 0; i < 20 && camera_sensor_probe(); i++) usleep(100000);
+    if (camera_sensor_probe())
+        fprintf(stderr, "camera: sensor node missing after reload - continuing, "
+                        "timing/angle/camera-lock unavailable until it appears\n");
+    return ar9311_node("ar-cvisp", p, sizeof(p)) ||
         ar9311_node("C&M Wave5 VPU encoder", p, sizeof(p)) ? -1 : 0;
 }
 void camera_pipeline_destroy(void) { }
@@ -153,14 +202,30 @@ int camera_has_720p90(void) {
 // with KA_SENSOR: the binned mode is fpvOS sc231ai's alone - a sensor
 // without a mode parameter (nt99235) runs 1080p60 alone and is never
 // offered 540p, whatever its driver enumerates.
+static void has540_why(const char *why) {
+    static const char *last;
+    if (why != last) {
+        last = why;
+        fprintf(stderr, "camera: 540p60 not announced: %s\n", why);
+    }
+}
 int camera_has_540p60(void) {
     static int seen;
     if (seen) return 1;
-    if (strcmp(camera_sensor_name(), "sc231ai")) return 0;
+    if (strcmp(camera_sensor_name(), "sc231ai")) {
+        has540_why("sensor is not sc231ai");
+        return 0;
+    }
     char path[128];
-    if (ar9311_node(camera_sensor_name(), path, sizeof(path))) return 0;
+    if (ar9311_node(camera_sensor_name(), path, sizeof(path))) {
+        has540_why("sensor subdevice node not found (see node list above)");
+        return 0;
+    }
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
+    if (fd < 0) {
+        has540_why("sensor subdevice open failed");
+        return 0;
+    }
     struct v4l2_subdev_mbus_code_enum code = {
         .pad = 0, .index = 0, .which = V4L2_SUBDEV_FORMAT_ACTIVE,
     };
@@ -189,6 +254,10 @@ int camera_has_540p60(void) {
         }
     }
     close(fd);
+    if (!found)
+        has540_why("driver does not enumerate 960x540@60 on mbus code 0");
+    else
+        printf("camera: 540p60 enumerated by %s at %s\n", camera_sensor_name(), path);
     seen = found;
     return seen;
 }

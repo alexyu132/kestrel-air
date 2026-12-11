@@ -327,6 +327,7 @@ void roi_update(int en) {
         en = mode == 1;
         neg = m < 0;
     }
+    if (video_race_focus()) en = 1;   // Race Mode R1/R2; ch0_focus_en untouched
     if (knob == 0) en = 0;
     if (roi_cache[0] == width && roi_cache[1] == en && roi_cache[2] == neg && roi_cache[3] == knob)
         return;

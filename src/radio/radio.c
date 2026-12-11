@@ -7,6 +7,7 @@
 // "prj 7"), see unit/model.c; branches of the stock code for other boards
 // are left out.
 #include "video/video.h"
+#include "video/race.h"
 #include "camera/image.h"
 #include "app/state.h"
 #include "radio/radio.h"
@@ -145,14 +146,83 @@ static void lp_try(void) {
     __atomic_store_n(&lp_busy, 0, __ATOMIC_RELEASE);
 }
 
+// Race Mode owns the profile while active: the manual selection is
+// stored and restored on race off; the 1 Hz rung refresh must not
+// reset lp_tries, so every apply below is deduped on want.
+static volatile int lp_manual = 1, race_lp_active;
+static void lp_want_set(int profile) {
+    if (lp_want == profile) return;
+    lp_want = profile;
+    lp_tries = 0;
+    lp_try();
+}
 void radio_set_link_profile(int profile) {
     if (profile < 0 || profile > 2) {
         printf("radio: link profile %d refused (0 low latency, 1 balanced, 2 quality)\n", profile);
         return;
     }
-    lp_want = profile;
-    lp_tries = 0;
-    lp_try();
+    lp_manual = profile;
+    if (race_lp_active) {
+        printf("radio: link profile %d stored (Race Mode owns it until off)\n", profile);
+        return;
+    }
+    lp_want_set(profile);
+}
+
+// Race Mode's resend cap (Open8030 request 0x0c5a003a, direct
+// override {cap, off}, {0xff,0} clears to the profile's): want /
+// applied / bounded retry like the profile above, deduped so the
+// 1 Hz refresh costs no radio round trip.
+static volatile int rtx_want_cap = -2, rtx_want_off, rtx_applied_cap = -2, rtx_tries, rtx_busy;
+static uint64_t rtx_last_try;
+static void rtx_try(void) {
+    const int cap = rtx_want_cap;
+    if (cap == -2 || cap == rtx_applied_cap) return;
+    if (__atomic_exchange_n(&rtx_busy, 1, __ATOMIC_ACQ_REL)) return;
+    rtx_last_try = mono_ms();
+    rtx_tries++;
+    if (!r_is_open8030()) {
+        printf("radio: race resend cap refused: this radio is not Open8030\n");
+        rtx_applied_cap = cap;
+    } else {
+        const uint8_t req[2] = { cap < 0 ? 0xff : (uint8_t)cap, (uint8_t)rtx_want_off };
+        uint8_t reply[3] = {0, 0, 0};
+        uint32_t got = 0;
+        const int r = bbc_ioctl(&io, 0x0c5a003a, req, 2, reply, sizeof(reply), &got, 500);
+        if (r == 0 && got >= 3) {
+            rtx_applied_cap = cap;
+            printf("radio: race resend cap %s (in use %u/off %u, override %u)\n",
+                   cap < 0 ? "cleared" : "set", reply[0], reply[1], reply[2]);
+        } else {
+            printf("radio: race resend cap not taken (rc %d, reply %u bytes), try %d%s\n",
+                   r, got, rtx_tries,
+                   rtx_tries >= 10 ? " - given up, the cap stays as it was" : "");
+        }
+    }
+    __atomic_store_n(&rtx_busy, 0, __ATOMIC_RELEASE);
+}
+static void rtx_want_set(int cap, int off) {
+    if (rtx_want_cap == cap && rtx_want_off == off) return;
+    rtx_want_cap = cap;
+    rtx_want_off = off;
+    rtx_tries = 0;
+    rtx_try();
+}
+void radio_race_rung(int rung) {
+    if (rung < 0 || rung > 2) return;
+    race_lp_active = 1;
+    lp_want_set(0);   // LOW LATENCY at every rung
+    rtx_want_set(race_rungs[rung].retx_cap_frames, race_rungs[rung].retx_off_frames);
+}
+void radio_race_off(void) {
+    if (!race_lp_active && rtx_want_cap == -2) return;
+    race_lp_active = 0;
+    rtx_want_set(-1, 0);          // clear override: profile cap stands
+    lp_want_set(lp_manual);       // the pilot's profile back
+}
+void radio_retx_snapshot(int *busy, int *flag_fresh) {
+    *busy = retx_busy;
+    *flag_fresh = retx_flag && mono_ms() - retx_flag_ts < 200;
 }
 
 // The broadcast watchdog's trips, for the Link Profile A/B: the AP info
@@ -395,6 +465,9 @@ static void *timer_thread(void *arg) {
         // A Link Profile the radio did not take yet: again every 2 s.
         if (lp_want >= 0 && lp_want != lp_applied && lp_tries < 10 && t - lp_last_try >= 2000)
             lp_try();
+        if (rtx_want_cap != -2 && rtx_want_cap != rtx_applied_cap && rtx_tries < 10 &&
+            t - rtx_last_try >= 2000)
+            rtx_try();
         lp_stats(t);
         r_bw_tick(t);
     }
@@ -445,6 +518,19 @@ int radio_tgt_bitrate(void) {
     };
     int strategy = cfg_get("video_strategy", 0), kbps = 0, thr = throughput, m = r_mcs;
     int relay = radio_relay_mode() ? relay_thr : 0;
+    // Race Mode: the rung's share of the weaker hop, MCS-derated so
+    // it never raises above today's share, guard trim applied. The
+    // strategy percentage, the x82 and the fps coefficient (which
+    // can silently raise share at 50/60 fps) are bypassed; Max
+    // Bitrate and the 40 Mbps ceiling below still bind.
+    const int race_rung = video_race_rung();
+    if (race_rung >= 0 && thr) {
+        const int eff = relay > 0 && relay < thr ? relay : thr;
+        kbps = eff * race_share_permille(race_rung, m, video_race_trim()) / 1000;
+        if (kbps < 128) kbps = 128;
+        if (r_max_kbps > 0 && kbps > r_max_kbps) kbps = r_max_kbps;
+        return kbps > 40000 ? 40000 : kbps;
+    }
     if (!thr) puts("radio: no throughput figure");
     for (int i = (int)(sizeof(tab) / sizeof(tab[0])) - 1; i >= 0; i--) {
         int pct = tab[i].pct;

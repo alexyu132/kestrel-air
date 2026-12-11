@@ -129,7 +129,7 @@ static void first_line(const char *path, char *out, size_t cap) {
 static void send_info(void) {
     static char m[512];
     static int len;
-    char out[600];
+    char out[768];
     if (!len) {
         char dir[256] = "", path[300], os[64], radio[64], stock[128] = "", line[128];
         ssize_t n = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
@@ -197,7 +197,7 @@ static void send_info(void) {
 #else
                            "",
 #endif
-                           strstr(fw, "open8030") ? "retxcap=1\n" : "");
+                           strstr(fw, "open8030") ? "retxcap=1\nrace=1\n" : "");
         if (len > (int)sizeof(m)) len = sizeof(m);
         printf("ground: info:");
         for (char *k = m + 1, *e; k < m + len && (e = memchr(k, '\n', (size_t)(m + len - k))); k = e + 1)
@@ -236,6 +236,9 @@ static void send_info(void) {
                                  cam ? "cam_ctrl=" : "", cam ? cam : "", cam ? "\n" : "",
                                  modes ? "modes=" : "", modes ? modes : "", modes ? "\n" : "", strips, run,
                                  model_max_dbm() >= 25 ? "pwr400=1\n" : "");
+    if (n >= (int)sizeof(out))
+        printf("ground: info truncated (%d bytes wanted, %d sent) - modes/run may be cut\n",
+               n, (int)sizeof(out) - 1);
     ground_send((const uint8_t *)out, n < (int)sizeof(out) ? n : (int)sizeof(out) - 1);
 }
 

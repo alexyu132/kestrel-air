@@ -20,6 +20,7 @@ int main(void) {
     test_genlock();
     test_ringcap();
     test_camlock();
+    test_race();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

@@ -133,6 +133,22 @@
                                // free command (0x40..0x4a are taken; upstream's
                                // camera lock is 0x46, our Early Strip).
 
+#define KA_CMD_RACE     0x4c // u8 rung 0/1/2, 0xff off: Race Mode's ladder
+                               // (VIDEO > Race Mode; src/video/race.h). The
+                               // ground computes a signal score and steps
+                               // share/resend cap/Ring Cap/focus QP between
+                               // R0 Race, R1 Cruise and R2 Weak; RACE locks
+                               // R0. Fire-and-forget, refreshed at 1 Hz; on
+                               // 5 s of silence the air unit falls to the
+                               // R2-equivalent fail-safe, on link loss or
+                               // 0xff it restores the manual Ring Cap/Link
+                               // Profile/focus/share exactly. Starts off at
+                               // every start. An air unit that takes it says
+                               // race=1 in its info (only with an Open8030
+                               // radio: the score and resend cap need it).
+                               // 0x4c is the next free command (0x40..0x4b
+                               // are taken).
+
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f
 #define KA_PKT_START    4

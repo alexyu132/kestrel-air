@@ -118,6 +118,9 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
                        cap, pauses, pause_ms, dropped, stale_p, stale_s);
             else
                 printf("  ring cap off\n");
+            if (video_race_rung() >= 0)
+                printf("  race R%d trim %d permille\n",
+                       video_race_rung(), video_race_trim());
             ts.nha = ts.nchip = 0;
             memset(ts.depth_hist, 0, sizeof(ts.depth_hist));
             ts.nsq[0] = ts.nsq[1] = ts.nsq[2] = ts.nsq[3] = 0;
