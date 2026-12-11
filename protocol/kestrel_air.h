@@ -147,6 +147,21 @@
                                // CVISP scaler 540p output, never a
                                // default. 0x4d is the next free command
                                // (0x40..0x4c are taken).
+#define KA_CMD_BINNED544 0x4e // u8 on (1) or off (0): the bench binned
+                               // 960x544 variant of the 540p mode. OFF
+                               // (default, every start) is the CVISP
+                               // scaler 960x540 from 1920x1080. ON: the
+                               // next 960x540@60 pipeline instead loads
+                               // the sensor binned 960x544 (544p60) and
+                               // the encoder crops 544 -> 540 - the
+                               // height-alignment discriminator (540 is
+                               // not a multiple of 8; the fpvOS gate
+                               // admits it exactly, so a refusal is
+                               // hardware). Takes effect at the next
+                               // 540p selection (select 1080p, then
+                               // 540p again). An air unit that takes it
+                               // says binned544=1 in its info. 0x4e is
+                               // the next free command (0x40..0x4d taken).
 #define KA_CMD_RACE     0x4c // u8 rung 0/1/2, 0xff off: Race Mode's ladder
                                // (VIDEO > Race Mode; src/video/race.h). The
                                // ground computes a signal score and steps

@@ -601,10 +601,15 @@ int venc_create(int kbps) {
 	// `width` (the 720p rows). The scaler 540p capture is exactly
 	// the announced 960x540 - the CVISP dvp_scaler's 2:1 output
 	// from the sensor's 1920x1080 - coded full width, crop_x 0,
-	// full field of view. A 540p capture not 960 wide means the
-	// scaler is not in effect: a mismatch, and the fallback's to
+	// full field of view. The bench binned variant captures
+	// 960x544 and the picture is its top 540 rows (encoder crop
+	// 544 -> 540; strips are computed on the picture height, so
+	// the bottom 4 rows are never read). A 540p capture neither
+	// 960x540 nor 960x544 is a mismatch, and the fallback's to
 	// answer.
-	if (f->height != (unsigned)height || f->width < (unsigned)width ||
+	const int binned544_cap = height == 540 && f->width == 960 && f->height == 544;
+	if ((f->height != (unsigned)height && !binned544_cap) ||
+	    f->width < (unsigned)width ||
 	    (height == 540 && f->width != 960) ||
 	    (unsigned)width % 16) {
 		fprintf(stderr, "video: capture is %ux%u, the picture %dx%d\n",
@@ -623,6 +628,10 @@ int venc_create(int kbps) {
 		printf("video: 540p scaler capture %ux%u strides %u/%u/%u, coding full width (crop_x %u), extent check armed\n",
 		       f->width, f->height, c_stride[0], c_stride[1],
 		       c_stride[2], crop_x);
+	if (binned544_cap)
+		printf("video: 540p binned capture %ux%u strides %u/%u/%u, coding top 540 rows (crop 544->540, crop_x %u)\n",
+		       f->width, f->height, c_stride[0], c_stride[1],
+		       c_stride[2], crop_x);
 	// The strips: the picture's CTU rows (64) shared out, the top ones a row
 	// more where they do not divide - 5, 4, 4 and 4 rows at 1080p (the last
 	// 248 lines), 6, 6 and 5, or 9 and 8; 3, 3 and 3 at 540p's 3, 3, 2, 2
@@ -631,7 +640,10 @@ int venc_create(int kbps) {
 	// 816-1080 at 4, 0-208, 176-400 and 368-540 at 540p's 3,
 	// 0-208, 176-336, 304-464 and 432-540 at 540p's 4.
 	{
-		const unsigned rows = (f->height + 63) / 64;
+		// Strips cover the picture, not the capture: identical
+		// except the binned 544 capture, whose bottom 4 rows the
+		// 540 picture crops away.
+		const unsigned rows = ((unsigned)height + 63) / 64;
 		nstrips = strips_wanted > 1 ? strips_wanted : 1;
 		if (nstrips > strips_max()) nstrips = strips_max();
 		if ((unsigned)nstrips > rows) nstrips = (int)rows;
@@ -640,7 +652,7 @@ int venc_create(int kbps) {
 		unsigned y = 0;
 		for (int k = 0; k < nstrips; k++) {
 			const unsigned r = rows / (unsigned)nstrips + ((unsigned)k < rows % (unsigned)nstrips);
-			const unsigned end = k == nstrips - 1 ? f->height : y + r * 64;
+			const unsigned end = k == nstrips - 1 ? (unsigned)height : y + r * 64;
 			strip[k].y = k ? y - strip_ov : 0;
 			strip[k].h = (k == nstrips - 1 ? end : end + strip_ov) - strip[k].y;
 			y += r * 64;
@@ -651,8 +663,8 @@ int venc_create(int kbps) {
 		FILE *d = fopen("/sys/module/ar_cvisp/parameters/depth", "r");
 		if (d) { if (fscanf(d, "%u", &depth) != 1) depth = 0; fclose(d); }
 		// Row 768 of 1080, as far down the picture at another height (512 of 720, 384 of 540).
-		early_row = depth == 1 ? env_int("KA_EARLY_ROW", (int)f->height * 64 / 90) : 0;
-		if (early_row < 0 || early_row >= (int)f->height) early_row = 0;
+		early_row = depth == 1 ? env_int("KA_EARLY_ROW", height * 64 / 90) : 0;
+		if (early_row < 0 || early_row >= height) early_row = 0;
 		uint32_t line = 0, rows = 0, exp = 0;
 		if (early_row && ar9311_sensor_timing(&line, &rows, &exp)) early_row = 0;
 		land_us = (uint32_t)((uint64_t)line * rows / 1000000) + 200;   // 16.2 ms at 1080p60 and scaler 540p60 (sensor rows 1080 either way)

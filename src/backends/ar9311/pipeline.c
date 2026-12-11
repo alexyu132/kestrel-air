@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 static int capture_w = 1920, capture_h = 1080;   // the mode the pipeline was made for
+static int binned544;   // bench variant: next 540p loads sensor binned 960x544 (camera_binned544_set)
 
 // The sensor the launcher found (KA_SENSOR, its driver's name): the P1 Air has
 // an SC231AI (fpvOS sc231ai) or an NT99235 (ml-kernel nt99235) behind one
@@ -135,9 +136,14 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
           (w == 960 && h == 540 && rate == 60))) return -1;
     // 540p60 is a pipeline mode: sensor in its proven 1080p60 full
     // readout, CVISP scaler outputting 960x540 (ar9311-camera-load maps
-    // the name). Every other mode is the sensor mode of the same name.
-    const int want_scaler = w == 960 && h == 540;
-    snprintf(want, sizeof(want), "%dp%d", h, rate);
+    // the name) - or, with the bench Binned 544 toggle on, the sensor
+    // binned 960x544 (544p60, scaler off, encoder crops 544 -> 540):
+    // the height-alignment discriminator. Every other mode is the
+    // sensor mode of the same name.
+    const int want_binned = w == 960 && h == 540 && binned544;
+    const int want_scaler = w == 960 && h == 540 && !binned544;
+    snprintf(want, sizeof(want), "%s", want_binned ? "544p60" : "");
+    if (!want_binned) snprintf(want, sizeof(want), "%dp%d", h, rate);
     snprintf(want_sensor, sizeof(want_sensor), "%s",
              want_scaler ? "1080p60" : want);
     if (sensor_mode(loaded_mode, sizeof(loaded_mode))) loaded_mode[0] = 0;
@@ -275,6 +281,18 @@ int camera_has_540p60(void) {
 // (template entry 71 empty), so the bit is the whole experiment - a
 // separate A/B from the scaler output above. Logged with the driver's
 // readback in the kernel log; here the write and its result.
+// The bench binned-544 variant (KA_CMD_BINNED544, ground VIDEO >
+// Binned 544, default OFF = the scaler path): read at the next
+// 960x540@60 pipeline create, so toggling it mid-540p needs a mode
+// round-trip (1080p, then 540p) to take effect. Logged on change and
+// at create (the pipeline mode line names 544p60 vs 540p60).
+void camera_binned544_set(int on) {
+    if ((on = !!on) == binned544) return;
+    binned544 = on;
+    printf("camera: binned544 %s (next 540p selection loads %s)\n",
+           on ? "on" : "off", on ? "sensor binned 960x544" : "CVISP scaler 960x540");
+}
+
 void camera_binning_filter_set(int on) {
     const char *path = "/sys/module/ar_isp/parameters/binning_filter";
     FILE *f = fopen(path, "w");

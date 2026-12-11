@@ -245,7 +245,7 @@ void dispatch(const uint8_t *p, int len) {
     // A kestrel-gnd's own command (it sends one in every link-up's handshake):
     // the ground on this link may ask for strips again, later than a stock one
     // would have shown itself.
-    if (id >= KA_CMD_MAX_KBPS && id <= KA_CMD_BINNING_FILTER) video_strips_kestrel_ground();
+    if (id >= KA_CMD_MAX_KBPS && id <= KA_CMD_BINNED544) video_strips_kestrel_ground();
     switch (id) {
     case 0x01: if (len < 5) { puts("ground: argument missing"); break; }
                cfg_set("scenes", v); cfg_save(); image_set_scene(v); break;
@@ -355,6 +355,8 @@ void dispatch(const uint8_t *p, int len) {
     // Binning Filter (u8 on/off): the ISP gate bit, live. Starts off;
     // only the ground's saved setting turns it on.
     case KA_CMD_BINNING_FILTER: if (len >= 2) camera_binning_filter_set(p[1] ? 1 : 0); break;
+    // Binned 544 (u8 on/off): bench variant at the next 540p selection.
+    case KA_CMD_BINNED544: if (len >= 2) camera_binned544_set(p[1] ? 1 : 0); break;
     case KA_CMD_CAM_LOCK:
         if (len >= 10) camlock_set(p[1] ? 1 : 0, (uint32_t)u32at(p + 2), (uint32_t)u32at(p + 6));
         break;

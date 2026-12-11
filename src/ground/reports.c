@@ -184,8 +184,10 @@ static void send_info(void) {
 #ifdef KA_PLATFORM_AR9311
                            /* Early Strip: only the AR9311 build submits
                             * strips early, so only it advertises
-                            * earlyfrac=1. */
-                           "earlyfrac=1\n"
+                            * earlyfrac=1. Binning Filter and the
+                            * bench Binned 544 likewise: only the
+                            * P1's ISP/sensor have them. */
+                           "earlyfrac=1\nbinningfilter=1\nbinned544=1\n"
 #endif
                            ,
                            KA_VERSION, os, radio, u.release, stock,
