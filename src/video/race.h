@@ -17,8 +17,8 @@ typedef struct {
     int retx_off_frames;
     int focus_qp;
     int ring_cap_ms;
-} race_rung;
-static const race_rung race_rungs[3] = {
+} race_rung_t;
+static const race_rung_t race_rungs[3] = {
     {500, 2, 4, 0, 8},   // R0 Race
     {420, 3, 4, 1, 8},   // R1 Cruise
     {360, 4, 2, 1, 8},   // R2 Weak
