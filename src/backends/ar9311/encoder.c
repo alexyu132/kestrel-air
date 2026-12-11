@@ -51,12 +51,23 @@ static int capture_running;
 // only at its end (0.9 ms + 6.3 us a row on the bench), slices or not. The
 // ground joins the strips again and shows a picture once all of them are in.
 #define STRIPS_MAX 4
-// The most strips the mode now runs: 4, but 3 in the binned 960x540 - its
-// 9 CTU rows in 4 would be strips of 3, 2, 2 and 2 rows, the overlap and
-// the joins eating what the early submit gains. The info's strips=N/M
-// says this M (video_strips), so a ground in 540p asks for 3, not 4 again
-// at every info.
-static int strips_max(void) { return height == 540 ? 3 : STRIPS_MAX; }
+// The most strips the mode now runs: 4 in every mode, 540p included
+// (run 25; was 3 there). The binned 960x540 has 9 CTU rows, so 4
+// strips share 3/2/2/2 CTU rows - coded 0-208, 176-336, 304-464 and
+// 432-540 with the 16-row overlap, joins at 192/320/448. Geometry
+// checked against the pad candidate: capture reported 1920x540,
+// enc_w 960, crop_x 0, strip offsets are y * c_stride (the padded
+// stride), every strip height even, last strip 108 rows coded as
+// 112 with the conformance crop to 108 - the same alignment path
+// 540p whole pictures already take (544 -> 540). The ground joiner
+// is generic to 4 (StripLayout kMax 4, visible > overlap sums).
+// Whether the Wave5 accepts a 108-row strip encode is bench-only:
+// a create failure in 540p falls back to 1080p60 loudly
+// (create_fail/venc_fallback_540), never a dead pipeline. The
+// ground's strips setting still decides what is asked: at 3 the
+// air runs 3, at 4 it now runs 4 in 540p too. 5 stays banned
+// everywhere (STRIPS_MAX 4; 5 at 1080p was black video).
+static int strips_max(void) { return STRIPS_MAX; }
 struct strip {
     int fd, output_running, encoder_running;
     unsigned y, h;                       // its rows of the picture
@@ -539,10 +550,11 @@ int venc_create(int kbps) {
 		printf("video: 540p padded capture 1920x540, coding left 960 (crop_x 0)\n");
 	// The strips: the picture's CTU rows (64) shared out, the top ones a row
 	// more where they do not divide - 5, 4, 4 and 4 rows at 1080p (the last
-	// 248 lines), 6, 6 and 5, or 9 and 8; 3, 3 and 3 at 540p, capped at 3
-	// there (strips_max) - each joined to the next on a CTU row and coded
+	// 248 lines), 6, 6 and 5, or 9 and 8; 3, 3 and 3 at 540p's 3, 3, 2, 2
+	// and 2 at its 4 - each joined to the next on a CTU row and coded
 	// strip_ov rows past each of its joins: 0-336, 304-592, 560-848 and
-	// 816-1080 at 4, 0-208, 176-400 and 368-540 at 540p's 3.
+	// 816-1080 at 4, 0-208, 176-400 and 368-540 at 540p's 3,
+	// 0-208, 176-336, 304-464 and 432-540 at 540p's 4.
 	{
 		const unsigned rows = (f->height + 63) / 64;
 		nstrips = strips_wanted > 1 ? strips_wanted : 1;
@@ -982,8 +994,8 @@ void video_enable_idr(int on) {
 static volatile int strips_unasked, strips_kestrel;
 static volatile uint64_t strips_lapse_at;
 void video_set_strips(int n) {
-    // The mode's own most (3 in the binned 540p): an ask for 4 there is
-    // the 3 the info said, not a channel to remake at every ask.
+    // The mode's own most (4, 540p included): an ask above it is
+    // clamped to the info's M, not a channel to remake at every ask.
     n=n<2?1:n>strips_max()?strips_max():n;
     /*
      * This runs on ground.c's rx_thread; venc_create() runs on video.c's
@@ -1065,7 +1077,7 @@ static void video_strips_lapse(void) {
 }
 void video_strips(int *now,int *max) {
     // Whole pictures while a new link's ground has not asked, so that it does.
-    // The most is the mode's (3 in the binned 540p, strips_max): the info's
+    // The most is the mode's (4, strips_max): the info's
     // strips=N/M, so the ground asks for what this mode runs.
     *max=strips_max();
     *now=strips_unasked?1:venc_running?nstrips:(strips_wanted>1?strips_wanted:1);
