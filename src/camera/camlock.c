@@ -7,9 +7,8 @@
 //     0x49 Ring Cap and 0x4a Link Profile are taken).
 //   - The actuator is the SC231AI's VBLANK through fpvOS's writable-
 //     VBLANK driver, clamped in the loop and again in the actuator:
-//     fastest nominal x 1.0135 (the native 540p60 keeps nominal VTS
-//     1125 with 540 rows, so the driver range alone would read 118 fps
-//     and the law would make wild cadence excursions), slowest nominal
+//     fastest nominal x 1.0135 (a driver-range fastest alone would let
+//     the law make wild cadence excursions), slowest nominal
 //     + 60 us a frame. NT99235 has no writable VBLANK: no lock there,
 //     and camlock=1 is not advertised for it.
 //   - Exactly one VTS owner: while a grid is held, genlock and N3 stand

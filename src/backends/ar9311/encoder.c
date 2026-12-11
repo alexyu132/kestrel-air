@@ -55,9 +55,10 @@ static int capture_running;
 // (run 25; was 3 there). The 960x540 picture has 9 CTU rows, so 4
 // strips share 3/2/2/2 CTU rows - coded 0-208, 176-336, 304-464 and
 // 432-540 with the 16-row overlap, joins at 192/320/448. Geometry
-// checked against the native 540p path: capture 1920x540,
-// enc_w 960, crop_x 480 (centre), strip offsets y * c_stride +
-// crop_x, every strip height even, last strip 108 rows coded as
+// checked against the scaler 540p path: capture 960x540 (the CVISP
+// dvp_scaler's 2:1 output from 1920x1080), enc_w 960, crop_x 0,
+// strip offsets y * c_stride, every strip height even, last strip
+// 108 rows coded as
 // 112 with the conformance crop to 108 - the same alignment path
 // 540p whole pictures already take (544 -> 540). The ground joiner
 // is generic to 4 (StripLayout kMax 4, visible > overlap sums).
@@ -174,6 +175,71 @@ static int early_landed(unsigned index, int k) {
     return 0;
 }
 
+// The 540p scaler discriminator, marked-buffer extent: is the main luma
+// plane really written 960x540, or does the scaler port feed only a
+// preview/stats path while the plane still lands 1920x1080 (the cheap
+// fail the stock disassembly named)? Sentinels go into each capture
+// buffer before it is queued - right of column 960 on sampled rows,
+// below row 540 (the allocation holds 1088 rows at the 2048 stride, so
+// both are inside it and outside the coded picture) - and are read back
+// when the buffer comes round again, its frame long landed (give_back
+// holds it until landed_at at depth 1; at depth 2 it arrives whole).
+// Confined to 960x540: every sentinel survives. Still writing the full
+// frame: the right and below samples are overwritten. Logged for the
+// first checks, on the first exceed, and every 300; counters ride the
+// same line. Luma only - the chroma planes are not mapped here.
+static const uint8_t extent_mark[8] = {0xa5, 0x5a, 0xa5, 0x5a, 0xc3, 0x3c, 0xc3, 0x3c};
+static int extent_on;                    // this channel is the scaler 540p
+static unsigned extent_armed[BUFFERS];   // sentinels written, not yet read back
+static unsigned long extent_checks, extent_right, extent_below;
+static const unsigned extent_right_rows[] = {0, 135, 270, 405, 539};
+static const unsigned extent_below_rows[] = {540, 544, 600, 1079};
+
+static int extent_survives(unsigned index, unsigned row, unsigned col) {
+    size_t off = (size_t)row * y_stride + col;
+    if (off + 8 > camera_y_size[index]) return -1;
+    volatile uint8_t *p = camera_y[index] + off;
+    for (int i = 0; i < 8; i++) if (p[i] != extent_mark[i]) return 0;
+    return 1;
+}
+static void extent_check(unsigned index) {
+    unsigned right = 0, below = 0, nright = 0, nbelow = 0;
+    for (unsigned i = 0; i < sizeof(extent_right_rows) / sizeof(*extent_right_rows); i++) {
+        int r = extent_survives(index, extent_right_rows[i], 960);
+        if (r >= 0) { nright++; right += !r; }
+    }
+    for (unsigned i = 0; i < sizeof(extent_below_rows) / sizeof(*extent_below_rows); i++)
+        for (unsigned col = 0; col <= 960; col += 960) {
+            int r = extent_survives(index, extent_below_rows[i], col);
+            if (r >= 0) { nbelow++; below += !r; }
+        }
+    extent_checks++;
+    extent_right += right > 0;
+    extent_below += below > 0;
+    if (extent_checks <= 5 || extent_checks % 300 == 0 ||
+        ((right || below) && extent_right + extent_below == 1))
+        printf("video: 540p extent check %lu: right of 960 cols %u/%u overwritten, "
+               "below 540 rows %u/%u (checks with exceed: right %lu below %lu) - %s\n",
+               extent_checks, right, nright, below, nbelow,
+               extent_right, extent_below,
+               right || below ? "main plane writes past 960x540: scaler port is not the main output"
+                              : "main plane confined to 960x540");
+}
+static void extent_arm(unsigned index) {
+    for (unsigned i = 0; i < sizeof(extent_right_rows) / sizeof(*extent_right_rows); i++) {
+        size_t off = (size_t)extent_right_rows[i] * y_stride + 960;
+        if (off + 8 <= camera_y_size[index])
+            for (int j = 0; j < 8; j++) camera_y[index][off + j] = extent_mark[j];
+    }
+    for (unsigned i = 0; i < sizeof(extent_below_rows) / sizeof(*extent_below_rows); i++)
+        for (unsigned col = 0; col <= 960; col += 960) {
+            size_t off = (size_t)extent_below_rows[i] * y_stride + col;
+            if (off + 8 <= camera_y_size[index])
+                for (int j = 0; j < 8; j++) camera_y[index][off + j] = extent_mark[j];
+        }
+    extent_armed[index] = 1;
+}
+
 // A coded picture handed out a slice at a time - each VCL NAL unit, the
 // parameter sets with the first. The encoder gives the whole picture at once,
 // but sent in slices the top of it can be decoded and lit on the goggle while
@@ -232,7 +298,7 @@ static void cleanup(void)
 }
 
 // A channel that cannot be made or started is fatal - except in the
-// native 960x540@60, whose front end is unproven at 540 rows: there
+// scaler 960x540@60, whose front end is unproven: there
 // the partial channel is torn down
 // and -1 returned, and the read loop falls back to 1080p60 once
 // (video/video.c, app_fallback_1080) instead of the process ending in a
@@ -253,7 +319,7 @@ static int create_fail(const char *what)
 // runs). More than RECOVER_MAX in a minute is no passing fault: exit. Called
 // with venc_mtx held, as every user of the fds holds it.
 //
-// In the native 540p a fault before this channel has delivered a picture
+// In the scaler 540p a fault before this channel has delivered a picture
 // (no frames from the front end: the stall in get_frame, buffers in error,
 // the controls never starting), or a second fault inside the minute, is
 // the mode not working rather than a passing fault: the read loop is told
@@ -297,6 +363,10 @@ static struct v4l2_buffer buffer(unsigned int type, unsigned int memory,
 
 static int queue_camera(unsigned int index)
 {
+	if (extent_on && camera_y[index]) {
+		if (extent_armed[index]) extent_check(index);
+		extent_arm(index);
+	}
 	if (nmarks) {
 		for (int k = 0; k < nmarks; k++) {
 			volatile uint8_t *m = early_at(index, k);
@@ -379,7 +449,7 @@ static int strip_kbps(int kbps, int k) {
 }
 
 // One encoder: the whole picture (k 0 alone) or strip k, `kbps` its share.
-// -1 where it could not be made in the native 540p (create_fail has torn
+// -1 where it could not be made in the scaler 540p (create_fail has torn
 // the partial channel down); any other mode exits there.
 static int encoder_create(int k, const char *path, const struct v4l2_format *cf, int kbps) {
 	struct strip *s = &strip[k];
@@ -528,15 +598,14 @@ int venc_create(int kbps) {
 	}
 	for (unsigned int j = 0; j < PLANES; j++) c_stride[j] = f->plane_fmt[j].bytesperline;
 	// The picture's columns: all of the capture's, or its centre
-	// `width` (the 720p rows, and the native 540p: the sensor reads
-	// its centre 540 rows at the full 1920 width, no binning -
-	// sc231ai-mode.h - and the announced 960x540 picture is the
-	// centre 960 columns, the array's centre quarter. There is no
-	// CVISP scale-down to use: out_size2 is the half-size frame
-	// spelling, not a second output). A 540p capture neither 960
-	// nor 1920 wide is a mismatch, and the fallback's to answer.
+	// `width` (the 720p rows). The scaler 540p capture is exactly
+	// the announced 960x540 - the CVISP dvp_scaler's 2:1 output
+	// from the sensor's 1920x1080 - coded full width, crop_x 0,
+	// full field of view. A 540p capture not 960 wide means the
+	// scaler is not in effect: a mismatch, and the fallback's to
+	// answer.
 	if (f->height != (unsigned)height || f->width < (unsigned)width ||
-	    (height == 540 && f->width != 960 && f->width != 1920) ||
+	    (height == 540 && f->width != 960) ||
 	    (unsigned)width % 16) {
 		fprintf(stderr, "video: capture is %ux%u, the picture %dx%d\n",
 			f->width, f->height, width, height);
@@ -547,8 +616,13 @@ int venc_create(int kbps) {
 	       f->num_planes, width, height);
 	enc_w = (unsigned)width;
 	crop_x = (f->width - enc_w) / 2 & ~63u;
-	if (height == 540 && f->width == 1920)
-		printf("video: 540p native capture 1920x540, coding centre 960 (crop_x %u)\n", crop_x);
+	extent_on = height == 540 && f->width == 960;
+	extent_checks = extent_right = extent_below = 0;
+	memset(extent_armed, 0, sizeof(extent_armed));
+	if (extent_on)
+		printf("video: 540p scaler capture %ux%u strides %u/%u/%u, coding full width (crop_x %u), extent check armed\n",
+		       f->width, f->height, c_stride[0], c_stride[1],
+		       c_stride[2], crop_x);
 	// The strips: the picture's CTU rows (64) shared out, the top ones a row
 	// more where they do not divide - 5, 4, 4 and 4 rows at 1080p (the last
 	// 248 lines), 6, 6 and 5, or 9 and 8; 3, 3 and 3 at 540p's 3, 3, 2, 2
@@ -581,7 +655,7 @@ int venc_create(int kbps) {
 		if (early_row < 0 || early_row >= (int)f->height) early_row = 0;
 		uint32_t line = 0, rows = 0, exp = 0;
 		if (early_row && ar9311_sensor_timing(&line, &rows, &exp)) early_row = 0;
-		land_us = (uint32_t)((uint64_t)line * rows / 1000000) + 200;   // 16.2 ms at 1080p60, 8.2 at 540p60
+		land_us = (uint32_t)((uint64_t)line * rows / 1000000) + 200;   // 16.2 ms at 1080p60 and scaler 540p60 (sensor rows 1080 either way)
 		memset(landed_at, 0, sizeof(landed_at));
 		y_stride = f->plane_fmt[0].bytesperline;
 		// The marks: a whole picture goes at KA_EARLY_ROW, a strip once
@@ -655,7 +729,7 @@ int venc_create(int kbps) {
 }
 int venc_start(void) {
     enum v4l2_buf_type ct=CAPTURE,ot=OUTPUT;
-    // A STREAMON the front end refuses in the native 540p is
+    // A STREAMON the front end refuses in the scaler 540p is
     // create_fail's: torn down, -1, and the read
     // loop falls back. Other modes exit there, as before.
     if (checked(capture_fd,VIDIOC_STREAMON,&ct,"camera STREAMON")) return -1;

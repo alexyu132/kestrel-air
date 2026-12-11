@@ -153,7 +153,7 @@ void test_camlock(void) {
 
     // Ours: the SC231AI clamps. 1080p60 nominal VTS 1125 (vblank 45):
     // fastest is VTS 1110 (vblank 30, the driver floor), slowest nominal
-    // + 4 lines (60 us at 14.815 us/line). The binned 540p60 keeps VTS
+    // + 4 lines (60 us at 14.815 us/line). A 540-row frame at VTS
     // 1125 with 540 rows: fastest vblank 570, NOT the 30 the driver
     // range alone would allow (118 fps).
     CHECK(fabs(camlock_fastest_fps_clamped(60) - 60.81) < 1e-9);

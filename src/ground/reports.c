@@ -214,10 +214,10 @@ static void send_info(void) {
     // cam_ctrl=: the camera settings it applies (the Lites: all, White
     // Balance's Lock current included; the P1: fewer); a receiver offers only
     // those (wb: kelvin presets, wb_lock: Lock current). strips=: where the
-    // encoder has them, how many a picture is in now and the most (3 in the
-    // P1's native 540p). modes=: the live view's requests it runs, where
-    // not the stock four and its 864p ones (the P1: 1080p60, and 720p90 and
-    // 960x540@60 where its sensor driver has them); a goggle's Video Mode
+    // encoder has them, how many a picture is in now and the most.
+    // modes=: the live view's requests it runs, where not the stock four
+    // and its 864p ones (the P1: 1080p60, and 720p90 and the scaler
+    // 960x540@60 where its drivers have them); a goggle's Video Mode
     // offers only those. run=: new at each start, so the ground sends its settings again.
     const char *cam = image_settings(), *modes = platform_modes();
     static unsigned run;

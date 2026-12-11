@@ -57,7 +57,7 @@ int width = 1920, height = 1080, fps = 100, src_fps = 100;   // fps: encoded, sr
 pthread_mutex_t venc_mtx = PTHREAD_MUTEX_INITIALIZER;
 volatile int venc_running, venc_kbps, venc_fps;
 volatile int venc_recreate;      // ours: tune_poll asks the read loop for a new channel
-volatile int venc_fallback_540;  // ours: the native 540p faulted (encoder.c recover)
+volatile int venc_fallback_540;  // ours: the scaler 540p faulted (encoder.c recover)
 int roi_cache[4] = { -1, -1, -1, -1 };
 volatile uint32_t left_frames;   // encoder backlog, as the drop thread sees it
 volatile int busy;               // bit1 local backlog, bit2 link down,
@@ -386,7 +386,7 @@ static void *read_thread(void *arg) {
         if (!venc_running) {
             if (shared.stream_pause) { usleep(20000); continue; }
 #ifdef KA_PLATFORM_AR9311
-            // The native 960x540@60 faulted while streaming - no frames
+            // The scaler 960x540@60 faulted while streaming - no frames
             // from it, or a second fault in a minute (encoder.c recover):
             // fall back to 1080p60 once, here where its next channel
             // would be made, instead of remaking the 540p channel until

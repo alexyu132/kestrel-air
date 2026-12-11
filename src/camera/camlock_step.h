@@ -144,11 +144,11 @@ static inline int camlock_in_reach(double T, double nominal_fps, double fastest_
     return fps <= fastest_fps * 1.0005 && fps >= nominal_fps * 0.985;
 }
 
-// Ours (not upstream): the SC231AI fastest-rate clamp. The native 540p60
-// keeps nominal VTS 1125 with 540 rows, so a driver-range fastest would
-// read 118 fps and the law would make wild cadence excursions; the lock
-// may ask at most nominal x 1.0135 (1080p60: VTS 1110, vblank 30, the
-// driver's floor; 540p60: VTS 1110, vblank 570). The slow side is
+// Ours (not upstream): the SC231AI fastest-rate clamp. A driver-range
+// fastest would let the law make wild cadence excursions; the lock may
+// ask at most nominal x 1.0135 (1080p60, and the scaler 540p60 whose
+// sensor is in 1080p60: VTS 1110, vblank 30, the driver's floor). The
+// slow side is
 // CAMLOCK_MAX_STEP_US a frame, as upstream.
 #define CAMLOCK_FASTEST_RATIO 1.0135
 static inline double camlock_fastest_fps_clamped(double nominal_fps) {

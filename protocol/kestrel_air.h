@@ -133,6 +133,20 @@
                                // free command (0x40..0x4a are taken; upstream's
                                // camera lock is 0x46, our Early Strip).
 
+#define KA_CMD_BINNING_FILTER 0x4d // u8 on (1) or off (0): the ISP's
+                               // binning_filter gate (ISP 0x3c40 bit 0,
+                               // fpvOS ar-isp binning_filter parameter).
+                               // The vendor stage has no register image
+                               // (template entry 71 empty), so the bit is
+                               // the whole experiment; it starts off at
+                               // every start and only the ground's saved
+                               // VIDEO > Binning Filter setting turns it
+                               // on. An air unit that takes it says
+                               // binningfilter=1 in its info (the P1's
+                               // SC231AI only). Separate A/B from the
+                               // CVISP scaler 540p output, never a
+                               // default. 0x4d is the next free command
+                               // (0x40..0x4c are taken).
 #define KA_CMD_RACE     0x4c // u8 rung 0/1/2, 0xff off: Race Mode's ladder
                                // (VIDEO > Race Mode; src/video/race.h). The
                                // ground computes a signal score and steps

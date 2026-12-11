@@ -100,6 +100,19 @@ int camera_sensor_probe(void) { char p[128]; return ar9311_node(camera_sensor_na
 // the AE and AWB services paused, as app_set_sensor_res does first. The
 // ISP's image settings are module and debugfs state: set again after.
 static char loaded_mode[16];
+// The CVISP scaler state as loaded (ar-cvisp scaler540): 1 in the 540p60
+// pipeline mode, 0 otherwise, -1 where the parameter is absent (a capture
+// driver without the scaler). The 540p60 picture is the dvp_scaler's 2:1
+// output from the sensor's full 1920x1080 readout, so the sensor mode
+// alone no longer names the pipeline mode.
+static int scaler540_loaded(void) {
+    FILE *f = fopen("/sys/module/ar_cvisp/parameters/scaler540", "r");
+    if (!f) return -1;
+    int c = fgetc(f);
+    fclose(f);
+    return c == 'Y' || c == 'y' || c == '1' ? 1 :
+           c == 'N' || c == 'n' || c == '0' ? 0 : -1;
+}
 // A driver without a mode parameter (nt99235) has one mode here: 1080p60.
 static int sensor_mode(char *mode, size_t size) {
     char path[96];
@@ -115,21 +128,32 @@ static int sensor_mode(char *mode, size_t size) {
     return ok ? 0 : -1;
 }
 int camera_pipeline_create(char sensor, short w, short h, char rate, int slices) {
-    char p[128], want[16], cmd[64];
+    char p[128], want[16], want_sensor[16], cmd[64];
     (void)sensor; (void)slices;
     if (!((w == 1920 && h == 1080 && rate == 60) ||
           (w == 1280 && h == 720 && rate == 90) ||
           (w == 960 && h == 540 && rate == 60))) return -1;
+    // 540p60 is a pipeline mode: sensor in its proven 1080p60 full
+    // readout, CVISP scaler outputting 960x540 (ar9311-camera-load maps
+    // the name). Every other mode is the sensor mode of the same name.
+    const int want_scaler = w == 960 && h == 540;
     snprintf(want, sizeof(want), "%dp%d", h, rate);
+    snprintf(want_sensor, sizeof(want_sensor), "%s",
+             want_scaler ? "1080p60" : want);
     if (sensor_mode(loaded_mode, sizeof(loaded_mode))) loaded_mode[0] = 0;
-    if (strcmp(loaded_mode, want)) {
-        printf("camera: sensor mode %s -> %s, reloading the camera drivers\n",
-               loaded_mode[0] ? loaded_mode : "?", want);
+    if (strcmp(loaded_mode, want_sensor) ||
+        scaler540_loaded() != want_scaler) {
+        printf("camera: pipeline mode -> %s (sensor %s scaler540=%d; loaded %s scaler540=%d), reloading the camera drivers\n",
+               want, want_sensor, want_scaler,
+               loaded_mode[0] ? loaded_mode : "?", scaler540_loaded());
         fflush(stdout);  // stage marker before the reload script's own logs
         snprintf(cmd, sizeof(cmd), "ar9311-camera-load %s", want);
         if (system(cmd) != 0 || sensor_mode(loaded_mode, sizeof(loaded_mode)) ||
-            strcmp(loaded_mode, want)) {
-            fprintf(stderr, "camera: could not load the sensor in %s\n", want);
+            strcmp(loaded_mode, want_sensor) ||
+            scaler540_loaded() != want_scaler) {
+            fprintf(stderr, "camera: could not load pipeline mode %s (sensor %s scaler540=%d)\n",
+                    want, loaded_mode[0] ? loaded_mode : "?",
+                    scaler540_loaded());
             return -1;
         }
         image_apply_all();
@@ -147,7 +171,7 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
         printf("camera: sensor node appeared after %d00 ms of polling\n", tries);
     if (camera_sensor_probe()) {
         // Proven modes continue (video through ar-cvisp must not stay
-        // down for a missing subdevice node). The native 540p is
+        // down for a missing subdevice node). The scaler 540p is
         // unproven and its failure signature is exactly this: graph
         // incomplete, encoder waiting forever. Fail it here so the
         // caller falls back to 1080p at once instead of stalling.
@@ -204,24 +228,22 @@ int camera_has_720p90(void) {
     }
     return seen;
 }
-// 540p60: the centre 540 rows at 60, native 1920 wide, no binning
-// (fpvOS sc231ai; the binned and padded candidates are dead on
-// device). The announced picture is the centre 960 columns,
-// cropped at the encoder. The
-// mode parameter's existence says nothing about this mode - a driver with
-// the 720p modes and no 540p mode has it too - so ask the sensor subdevice
-// what it enumerates: fpvOS sc231ai lists every mode it has, whatever mode
-// it is loaded in, each an exact size with its rates. Only an exact
-// 1920x540 at 1/60 counts (the native centre-rows mode; a driver
-// enumerating the old bare 960x540 is a binned build, whose ISP
-// never starts). Once seen, kept, as 720p90 above: another mode
-// unloads the driver for a moment, and the info sent then would take the
-// mode off the goggle's menu. Not seen is not latched - the drivers may
-// not be loaded yet - so a driver without the mode is asked again at each
-// info, an open and a few ioctls, as the readout below already is. Ours
-// with KA_SENSOR: the 540p mode is fpvOS sc231ai's alone - a sensor
-// without a mode parameter (nt99235) runs 1080p60 alone and is never
-// offered 540p, whatever its driver enumerates.
+// 540p60: the CVISP dvp_scaler's 2:1 output (960x540) from the sensor's
+// full 1920x1080 readout - full field of view, readout 16.0 ms, the
+// encoder coding the full capture width (crop_x 0). It replaces the
+// centre-rows sensor mode (centre-quarter FOV, rejected) and the binned
+// candidates before it (the ISP never starts on a 960-wide active line).
+// Stock disassembly: the scaler template is already 2:1 (ratio
+// 0x08000800, phase 0x3ffffc00, port out 960x540); fpvOS ar-cvisp's
+// scaler540 parameter writes that output geometry explicitly. Whether
+// the scaler ports feed the main planes is the bench discriminator
+// (marked-buffer extent + FOV check); fail-fast to 1080p60 unchanged.
+// Announced where the capture driver has the parameter and the sensor
+// is the SC231AI (the mode the tuning was validated in; an NT99235 runs
+// 1080p60 alone and is never offered 540p). Once seen, kept, as 720p90
+// above: another mode unloads the drivers for a moment, and the info
+// sent then would take the mode off the goggle's menu. Not seen is not
+// latched - the drivers may not be loaded yet.
 static void has540_why(const char *why) {
     static const char *last;
     if (why != last) {
@@ -236,50 +258,43 @@ int camera_has_540p60(void) {
         has540_why("sensor is not sc231ai");
         return 0;
     }
-    char path[128];
-    if (ar9311_node(camera_sensor_name(), path, sizeof(path))) {
-        has540_why("sensor subdevice node not found (see node list above)");
+    if (access("/sys/module/ar_cvisp/parameters/scaler540", F_OK) != 0) {
+        has540_why("ar-cvisp has no scaler540 parameter (capture driver not loaded, or pre-scaler)");
         return 0;
     }
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        has540_why("sensor subdevice open failed");
-        return 0;
-    }
-    struct v4l2_subdev_mbus_code_enum code = {
-        .pad = 0, .index = 0, .which = V4L2_SUBDEV_FORMAT_ACTIVE,
-    };
-    int found = 0;
-    if (!ioctl(fd, VIDIOC_SUBDEV_ENUM_MBUS_CODE, &code)) {
-        for (unsigned i = 0; i < 16 && !found; i++) {
-            struct v4l2_subdev_frame_size_enum s = {
-                .index = i, .pad = 0, .code = code.code,
-                .which = V4L2_SUBDEV_FORMAT_ACTIVE,
-            };
-            if (ioctl(fd, VIDIOC_SUBDEV_ENUM_FRAME_SIZE, &s)) break;
-            found = s.min_width == 1920 && s.max_width == 1920 &&
-                    s.min_height == 540 && s.max_height == 540;
-        }
-        if (found) {
-            found = 0;
-            for (unsigned i = 0; i < 16 && !found; i++) {
-                struct v4l2_subdev_frame_interval_enum iv = {
-                    .pad = 0, .index = i, .code = code.code,
-                    .width = 1920, .height = 540,
-                    .which = V4L2_SUBDEV_FORMAT_ACTIVE,
-                };
-                if (ioctl(fd, VIDIOC_SUBDEV_ENUM_FRAME_INTERVAL, &iv)) break;
-                found = iv.interval.numerator == 1 && iv.interval.denominator == 60;
-            }
-        }
-    }
-    close(fd);
-    if (!found)
-        has540_why("driver does not enumerate native 1920x540@60 on mbus code 0");
-    else
-        printf("camera: 540p60 enumerated by %s at %s\n", camera_sensor_name(), path);
-    seen = found;
+    printf("camera: 540p60 available: CVISP scaler 2:1 from 1920x1080 (scaler540=%d now)\n",
+           scaler540_loaded());
+    seen = 1;
     return seen;
+}
+
+// The ISP binning_filter gate (KA_CMD_BINNING_FILTER, the ground's VIDEO
+// > Binning Filter, default OFF): fpvOS ar-isp's binning_filter
+// parameter, ISP 0x3c40 bit 0, applied live by the driver and
+// re-applied at pipeline start. The vendor stage has no register image
+// (template entry 71 empty), so the bit is the whole experiment - a
+// separate A/B from the scaler output above. Logged with the driver's
+// readback in the kernel log; here the write and its result.
+void camera_binning_filter_set(int on) {
+    const char *path = "/sys/module/ar_isp/parameters/binning_filter";
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        fprintf(stderr, "camera: binning_filter %s: %s unwritable (%m)\n",
+                on ? "on" : "off", path);
+        return;
+    }
+    fprintf(f, "%d\n", on ? 1 : 0);
+    if (fclose(f) != 0) {
+        fprintf(stderr, "camera: binning_filter %s: write refused (%m)\n",
+                on ? "on" : "off");
+        return;
+    }
+    char v[8] = "?";
+    f = fopen(path, "r");
+    if (f) { if (!fgets(v, sizeof(v), f)) v[0] = '?', v[1] = 0; fclose(f); }
+    v[strcspn(v, "\r\n")] = 0;
+    printf("camera: binning_filter %s (parameter reads %s)\n",
+           on ? "on" : "off", v);
 }
 
 // A line is the active width and the horizontal blanking at the pixel rate
@@ -354,8 +369,9 @@ uint32_t ar9311_capture_lag_us(void) {
     return (uint32_t)(((uint64_t)line * (depth - 1) * frame_lines + 500000) / 1000000) + 100;
 }
 // The sensor reading out the picture's rows, top to bottom: the line time
-// above by the rows the subdevice reports - 16.0 ms at 1080p60, 8.0 ms in
-// the native 540p60 (540 lines of the same 14.8 us).
+// above by the rows the subdevice reports - 16.0 ms at 1080p60, and in
+// the scaler 540p60 too (the sensor still reads all 1080 rows; the
+// downscale is downstream).
 uint32_t camera_readout_us(void) {
     uint32_t line, rows, exp;
     return ar9311_sensor_timing(&line, &rows, &exp) ? 0 : (uint32_t)(((uint64_t)line * rows + 500000) / 1000000);
@@ -369,9 +385,8 @@ int camera_rate_settable(void) {
 }
 
 // Write the VBLANK for a frame period, clamped in lines to
-// [nominal_vts/1.0135, nominal_vts + 60 us] (camlock_vblank_for: the
-// native 540p60's nominal VTS is still 1125 with 540 rows, so its
-// fastest blanking here is 570, never the driver floor's 30). Defence
+// [nominal_vts/1.0135, nominal_vts + 60 us] (camlock_vblank_for).
+// Defence
 // in depth: the loop clamps the rate, this clamps the lines, the
 // driver clamps its range and reads the write back.
 int camera_set_frame_period_us(double period_us, int nominal_fps, int *vblank_out) {

@@ -5,7 +5,7 @@
 // refreshes (KA_CMD_CAM_LOCK, see camlock.c). Adopted from upstream
 // gehee/kestrel-air bde1799, adapted: the actuator is the SC231AI's
 // VBLANK (fpvOS writable-VBLANK driver), the fastest rate is clamped to
-// nominal x 1.0135 (the native 540p trap), and a fault (write refused,
+// nominal x 1.0135, and a fault (write refused,
 // readback mismatch, no convergence) disables the lock and restores the
 // nominal frame length. Default off: with no grid from the ground the
 // loop never writes the sensor, which is today's behaviour exactly.
