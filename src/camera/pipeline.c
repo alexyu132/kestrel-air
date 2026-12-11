@@ -380,6 +380,7 @@ int camera_has_720p90(void) { return 0; }
 int camera_has_540p60(void) { return 0; }
 void camera_binning_filter_set(int on) { (void)on; }
 void camera_binned544_set(int on) { (void)on; }
+void camera_debug540_set(int variant, int pokes) { (void)variant; (void)pokes; }
 // Ours: no writable frame length on these sensors - no camera lock.
 int camera_rate_settable(void) { return 0; }
 int camera_set_frame_period_us(double period_us, int nominal_fps, int *vblank_out) {

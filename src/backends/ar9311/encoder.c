@@ -608,9 +608,13 @@ int venc_create(int kbps) {
 	// 960x540 nor 960x544 is a mismatch, and the fallback's to
 	// answer.
 	const int binned544_cap = height == 540 && f->width == 960 && f->height == 544;
-	if ((f->height != (unsigned)height && !binned544_cap) ||
+	// TEMPORARY debug540 width-lie: capture declared 1920x544 (the
+	// sensor binned 960x544), picture its centre 960 columns, top
+	// 540 rows. Remove with the debug menu.
+	const int widthlie_cap = height == 540 && f->width == 1920 && f->height == 544;
+	if ((f->height != (unsigned)height && !binned544_cap && !widthlie_cap) ||
 	    f->width < (unsigned)width ||
-	    (height == 540 && f->width != 960) ||
+	    (height == 540 && f->width != 960 && !widthlie_cap) ||
 	    (unsigned)width % 16) {
 		fprintf(stderr, "video: capture is %ux%u, the picture %dx%d\n",
 			f->width, f->height, width, height);
@@ -630,6 +634,10 @@ int venc_create(int kbps) {
 		       c_stride[2], crop_x);
 	if (binned544_cap)
 		printf("video: 540p binned capture %ux%u strides %u/%u/%u, coding top 540 rows (crop 544->540, crop_x %u)\n",
+		       f->width, f->height, c_stride[0], c_stride[1],
+		       c_stride[2], crop_x);
+	if (widthlie_cap)
+		printf("video: 540p width-lie capture %ux%u strides %u/%u/%u, coding centre 960x540 (crop_x %u)\n",
 		       f->width, f->height, c_stride[0], c_stride[1],
 		       c_stride[2], crop_x);
 	// The strips: the picture's CTU rows (64) shared out, the top ones a row

@@ -162,6 +162,21 @@
                                // 540p again). An air unit that takes it
                                // says binned544=1 in its info. 0x4e is
                                // the next free command (0x40..0x4d taken).
+#define KA_CMD_DEBUG540 0x4f // TEMPORARY (run 26 bench; remove with the
+                               // ground debug menu): u8 variant, u8 pokes.
+                               // Variant, at the next 960x540@60
+                               // selection: 0 normal (Binned 544 toggle
+                               // decides, scaler default), 1 scaler 2:1
+                               // forced, 2 scaler + binning_filter bit,
+                               // 3 binned 960x544 forced, 4 width-lie
+                               // (binned declared 1920x544). Pokes:
+                               // ratio preset bits 0-1, enable preset
+                               // bits 2-3, out-geom preset bits 4-5,
+                               // written to ar-cvisp's scaler_* params
+                               // at once, read at the next configure.
+                               // An air unit that takes it says
+                               // debug540=1 in its info. 0x4f is the next
+                               // free command (0x40..0x4e taken).
 #define KA_CMD_RACE     0x4c // u8 rung 0/1/2, 0xff off: Race Mode's ladder
                                // (VIDEO > Race Mode; src/video/race.h). The
                                // ground computes a signal score and steps

@@ -17,6 +17,11 @@
 
 static int capture_w = 1920, capture_h = 1080;   // the mode the pipeline was made for
 static int binned544;   // bench variant: next 540p loads sensor binned 960x544 (camera_binned544_set)
+static int debug540_variant;  // TEMPORARY debug540 variant 0-4 (camera_debug540_set); 0 = normal
+static int debug540_pokes;    // TEMPORARY debug540 ratio/enable/outgeom presets, re-written at each 540p create (a driver reload resets the parameters)
+static int binning_filter_wanted;  // the Binning Filter toggle's state, for the debug540 BIN GATE variant
+static void debug540_write(const char *path, int value);       // TEMPORARY debug540
+static void camera_binning_filter_apply(int on);
 
 // The sensor the launcher found (KA_SENSOR, its driver's name): the P1 Air has
 // an SC231AI (fpvOS sc231ai) or an NT99235 (ml-kernel nt99235) behind one
@@ -140,8 +145,15 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
     // binned 960x544 (544p60, scaler off, encoder crops 544 -> 540):
     // the height-alignment discriminator. Every other mode is the
     // sensor mode of the same name.
-    const int want_binned = w == 960 && h == 540 && binned544;
-    const int want_scaler = w == 960 && h == 540 && !binned544;
+    // TEMPORARY debug540 variant overrides the Binned 544 toggle:
+    // 1/2 scaler (2 also forces the binning_filter bit), 3 binned
+    // 544, 4 width-lie (binned declared 1920x544). 0 is normal.
+    const int dbg = w == 960 && h == 540 ? debug540_variant : 0;
+    const int want_binned = w == 960 && h == 540 &&
+        (dbg ? dbg >= 3 : binned544);
+    const int want_scaler = w == 960 && h == 540 && !want_binned;
+    if (dbg)
+        printf("camera: debug540 variant %d at this 540p selection\n", dbg);
     snprintf(want, sizeof(want), "%s", want_binned ? "544p60" : "");
     if (!want_binned) snprintf(want, sizeof(want), "%dp%d", h, rate);
     snprintf(want_sensor, sizeof(want_sensor), "%s",
@@ -163,6 +175,18 @@ int camera_pipeline_create(char sensor, short w, short h, char rate, int slices)
             return -1;
         }
         image_apply_all();
+    }
+    // TEMPORARY debug540: width-lie params and the BIN GATE bit,
+    // written before the encoder starts the pipeline, readbacks
+    // logged. Every 540p create states them, so leaving a variant
+    // (OFF + mode round-trip) restores the normal path exactly.
+    if (w == 960 && h == 540) {
+        debug540_write("/sys/module/ar_cvisp/parameters/scaler_ratio", debug540_pokes & 3);
+        debug540_write("/sys/module/ar_cvisp/parameters/scaler_enable", (debug540_pokes >> 2) & 3);
+        debug540_write("/sys/module/ar_cvisp/parameters/scaler_outgeom", (debug540_pokes >> 4) & 3);
+        debug540_write("/sys/module/ar_isp/parameters/width_lie", dbg == 4);
+        debug540_write("/sys/module/ar_cvisp/parameters/width_lie", dbg == 4);
+        camera_binning_filter_apply(dbg == 2 ? 1 : binning_filter_wanted);
     }
     capture_w = w; capture_h = h;
     // The sensor subdevice node can lag the driver reload (async
@@ -293,7 +317,48 @@ void camera_binned544_set(int on) {
            on ? "on" : "off", on ? "sensor binned 960x544" : "CVISP scaler 960x540");
 }
 
+// TEMPORARY debug540 (KA_CMD_DEBUG540, ground VIDEO > 540 Debug and
+// the Scaler Ratio/Enable/Out rows; REMOVE with the debug menu):
+// variant applies at the next 540p selection (mode round-trip), pokes
+// are written to ar-cvisp's scaler_* parameters at once with
+// readbacks logged and take effect at the next configure. Defaults
+// (variant 0, pokes 0) are the normal scaler path exactly.
+static void debug540_write(const char *path, int value) {
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        fprintf(stderr, "camera: debug540 %s unwritable (%m)\n", path);
+        return;
+    }
+    fprintf(f, "%d\n", value);
+    if (fclose(f) != 0) {
+        fprintf(stderr, "camera: debug540 %s write refused (%m)\n", path);
+        return;
+    }
+    char v[8] = "?";
+    f = fopen(path, "r");
+    if (f) { if (!fgets(v, sizeof(v), f)) v[0] = '?', v[1] = 0; fclose(f); }
+    v[strcspn(v, "\r\n")] = 0;
+    printf("camera: debug540 %s = %d (reads %s)\n", path, value, v);
+}
+void camera_debug540_set(int variant, int pokes) {
+    static const char *names[5] = {
+        "OFF (normal)", "SCALER", "BIN GATE", "BINNED 544", "WIDTH-LIE",
+    };
+    if (variant < 0 || variant > 4) variant = 0;
+    debug540_variant = variant;
+    debug540_pokes = pokes & 0x3f;
+    printf("camera: debug540 variant %d %s (next 540p selection), pokes ratio %d enable %d outgeom %d\n",
+           variant, names[variant], pokes & 3, (pokes >> 2) & 3, (pokes >> 4) & 3);
+    debug540_write("/sys/module/ar_cvisp/parameters/scaler_ratio", pokes & 3);
+    debug540_write("/sys/module/ar_cvisp/parameters/scaler_enable", (pokes >> 2) & 3);
+    debug540_write("/sys/module/ar_cvisp/parameters/scaler_outgeom", (pokes >> 4) & 3);
+}
+
 void camera_binning_filter_set(int on) {
+    binning_filter_wanted = !!on;
+    camera_binning_filter_apply(on);
+}
+static void camera_binning_filter_apply(int on) {
     const char *path = "/sys/module/ar_isp/parameters/binning_filter";
     FILE *f = fopen(path, "w");
     if (!f) {

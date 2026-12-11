@@ -187,7 +187,7 @@ static void send_info(void) {
                             * earlyfrac=1. Binning Filter and the
                             * bench Binned 544 likewise: only the
                             * P1's ISP/sensor have them. */
-                           "earlyfrac=1\nbinningfilter=1\nbinned544=1\n"
+                           "earlyfrac=1\nbinningfilter=1\nbinned544=1\ndebug540=1\n"
 #endif
                            ,
                            KA_VERSION, os, radio, u.release, stock,
