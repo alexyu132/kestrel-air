@@ -521,6 +521,7 @@ static int control(int fd, unsigned int id, int value)
 int ar9311_side_qp;          // the encoder has it (known once one is made)
 static int side_qp_now = -1; // what the encoders have now, -1 not set
 static int ir_on, ir_kernel = 1, ir_columns = 1;
+static int ir_period_used;   // run 48: sweep pictures, for the create log
 static int ir_wanted(void) { return env_int("KA_IR", 2) > 0; }
 
 
@@ -621,6 +622,7 @@ static int encoder_create(int k, const char *path, const struct v4l2_format *cf,
 		perror("intra refresh (a kernel without fpvOS's Wave5 patch), periodic keyframes");
 		ir_kernel = ir_on = 0;
 	}
+	if (!k) ir_period_used = ir_on ? ir_period : 0;
 	if (control(s->fd, V4L2_CID_MPEG_VIDEO_GOP_SIZE, ir_on ? 0 : src_fps)) return -1;
 	if (ir_on && control(s->fd, V4L2_CID_MPEG_VIDEO_HEVC_CONST_INTRA_PRED, 1)) return -1;
 	if (control(s->fd, V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, 1)) return -1;
@@ -874,14 +876,14 @@ int venc_create(int kbps) {
     enc_timing_reset();   // ditto: no submits or aggregates carried over
     enabled=1; warmup=8; progress=mono_us();
     if (nstrips == 1)
-        printf("video: AR9311 DMA-BUF encoder %dx%d@%d %dkbps, %d slices a picture, %s, capture stamps %u us late\n",
-               width,height,src_fps,kbps,slices>1?slices:1,ir_on?"intra refresh by CTU rows":"periodic keyframes",capture_lag_us);
+        printf("video: AR9311 DMA-BUF encoder %dx%d@%d %dkbps, %d slices a picture, %s (sweep %d pictures, gop %d), capture stamps %u us late\n",
+               width,height,src_fps,kbps,slices>1?slices:1,ir_on?"intra refresh by CTU rows":"periodic keyframes",ir_period_used,ir_on?0:src_fps,capture_lag_us);
     else {
         char rows[64]; int at=0;
         for (int k=0;k<nstrips;k++) at+=snprintf(rows+at,sizeof(rows)-(size_t)at,"%s%u",k?"/":"",strip[k].h);
-        printf("video: AR9311 DMA-BUF encoders %dx%d@%d %dkbps in %d strips of %s rows (%u past each join), %s, capture stamps %u us late\n",
+        printf("video: AR9311 DMA-BUF encoders %dx%d@%d %dkbps in %d strips of %s rows (%u past each join), %s (sweep %d pictures, gop %d), capture stamps %u us late\n",
                width,height,src_fps,kbps,nstrips,rows,strip_ov,
-               !ir_on?"periodic keyframes":ir_columns?"intra refresh by CTU columns":"intra refresh by CTU rows",capture_lag_us);
+               !ir_on?"periodic keyframes":ir_columns?"intra refresh by CTU columns":"intra refresh by CTU rows",ir_period_used,ir_on?0:src_fps,capture_lag_us);
     }
     return 0;
 }
@@ -1214,7 +1216,12 @@ void video_scale_bitrate(int num,int den) {
 }
 void video_enable_idr(int on) {
     pthread_mutex_lock(&venc_mtx);
-    // Every strip: the ground decodes each on its own.
+    // Every strip: the ground decodes each on its own. Run 48:
+    // logged - with intra refresh a keyframe is only ever this
+    // request, and the bench log could not prove one landed
+    // (the Lite backend already logs it).
+    if (on && venc_running)
+        printf("video: keyframe asked for by the ground (%d strips)\n", nstrips);
     for(int k=0;on && venc_running && k<nstrips;k++)
         if(set_control(strip[k].fd,V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME,0)) { recover("encoder keyframe"); break; }
     pthread_mutex_unlock(&venc_mtx);

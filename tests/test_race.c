@@ -59,4 +59,16 @@ void test_race(void) {
     CHECK(race_guard_carry_trim(-1, 2, 750) == 1000);
     CHECK(race_guard_carry_trim(2, 1, 100) == 700);
     CHECK(race_guard_carry_trim(2, 1, 5000) == 1000);
+
+    // Effective resend cap (run 48 logging): Race override wins,
+    // LOW LATENCY caps 2/off 4, BALANCED/QUALITY uncapped,
+    // profile not applied yet is unknown, not a guessed cap.
+    int off = -9;
+    CHECK(retx_effective_cap(0, -2, 0, &off) == 2 && off == 4);
+    CHECK(retx_effective_cap(1, -1, 0, &off) == -1 && off == 0);
+    CHECK(retx_effective_cap(2, -2, 0, &off) == -1 && off == 0);
+    CHECK(retx_effective_cap(1, 3, 4, &off) == 3 && off == 4);
+    CHECK(retx_effective_cap(0, 4, 2, &off) == 4 && off == 2);
+    CHECK(retx_effective_cap(-1, -2, 0, &off) == -2 && off == 0);
+    CHECK(retx_effective_cap(-1, 2, 4, &off) == 2 && off == 4);
 }

@@ -266,10 +266,18 @@ static void lp_stats(uint64_t t) {
         d[i] = !have_prev ? 0 : cur >= prev[i] ? cur - prev[i] : cur;
         prev[i] = cur;
     }
-    if (have_prev)
-        printf("radio: broadcast retx in 5 s: link profile %d, retransmission off %u on %u, "
-               "tx stalls %u (stock threshold %u)\n",
-               lp_applied, d[0], d[1], d[2], info[148]);
+    if (have_prev) {
+        // Run 48: name the cap in force, not just the profile -
+        // a Race override and LOW LATENCY both cap, BALANCED/
+        // QUALITY do not, and the stall deltas read differently
+        // under each. -1 uncapped, -2 profile not applied yet.
+        int cap_off = 0;
+        const int cap = retx_effective_cap(lp_applied, rtx_applied_cap,
+                                           rtx_want_off, &cap_off);
+        printf("radio: broadcast retx in 5 s: link profile %d, resend cap %d/off %d, "
+               "retransmission off %u on %u, tx stalls %u (stock threshold %u)\n",
+               lp_applied, cap, cap_off, d[0], d[1], d[2], info[148]);
+    }
     have_prev = 1;
 }
 
@@ -339,6 +347,11 @@ void radio_set_mcs_policy(void) {
         { 0, 0, 0, 0, 5, 2, 0xee, 0, 0xa9, 0, 2, 4, 0xf4, 1, 0x1e, 0 },
     };
     int strategy = cfg_get("video_strategy", 0);
+    // Run 48: this was silent - a strategy change (ground menu /
+    // INIT_CFG) moved the uplink MCS range and the bitrate share
+    // with nothing in the log to pin a window to.
+    printf("radio: mcs policy strategy %d (range byte %d, kikp %d)\n",
+           strategy, strategy == 2 ? 1 : 2, strategy == 2);
     for (int i = 0; i < 3; i++) r_set(0x0024, tab[i], 16);
     uint8_t range[4] = { 0, (uint8_t)(strategy == 2 ? 1 : 2), 2, 0 };
     r_set(0x001b, range, 4);
@@ -408,7 +421,10 @@ static void handle_event(int type, const uint8_t *d, uint32_t len) {
             printf("radio: mcs=%d, throughput=%d kbps\n", m, thr);
             if (m < prev_mcs && r_hooks.set_bitrate) {   // down at once
                 int kbps = (int)(radio_tgt_bitrate() * 0.7);
-                r_hooks.set_bitrate(kbps < 128 ? 128 : kbps);
+                if (kbps < 128) kbps = 128;
+                printf("radio: mcs down %d -> %d, encoder cut to %d kbps at once\n",
+                       prev_mcs, m, kbps);
+                r_hooks.set_bitrate(kbps);
             }
             prev_mcs = m;
         }

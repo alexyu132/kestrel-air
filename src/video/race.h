@@ -62,6 +62,20 @@ static inline int bitrate_share_permille(int requested, int mcs) {
     return requested < base ? requested : base;
 }
 
+// The resend cap actually in force on the air radio (run 48
+// logging): a Race override (>= 0) wins; cleared (-1) or never
+// sent (-2) leaves the Link Profile's - LOW LATENCY (0) caps at
+// 2 frames/off 4, BALANCED/QUALITY are uncapped (-1: stock's
+// retx_count watchdog). Profile unknown (-1, nothing applied
+// yet) is -2, not a guessed cap. *off gets the off-frames.
+static inline int retx_effective_cap(int profile, int override_cap,
+                                     int override_off, int *off) {
+    if (override_cap >= 0) { *off = override_off; return override_cap; }
+    if (profile == 0) { *off = 4; return 2; }
+    *off = 0;
+    return profile < 0 ? -2 : -1;
+}
+
 // Air-local guard: reacts to queue pressure the ground's 100 ms
 // score cannot see yet (retx-busy + ring head age/depth), trimming
 // the share in steps. Rate-limited (one step per 500 ms: every trim
