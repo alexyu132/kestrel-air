@@ -394,7 +394,14 @@ static void camera_binning_filter_apply(int on) {
 static int codec_clock_mhz;
 static int codec_clock_temp_ticks;
 void camera_codec_clock_set(int mhz) {
-    if (mhz != 0 && mhz != 300 && mhz != 400 && mhz != 500 && mhz != 600) {
+    // Run 33 gate: raised rates (400/500/600) crashed a board, rate/end
+    // unknown; live mux RMW at up to 2x vendor signoff, no gate/voltage
+    // sequencing. Clamp to 300 until sequencing is bench-proven.
+    if (mhz > 300) {
+        printf("camera: codec clock %d MHz requested, raised rates disabled - clamped to 300 MHz\n", mhz);
+        mhz = 300;
+    }
+    if (mhz != 0 && mhz != 300) {
         fprintf(stderr, "camera: codec clock %d MHz refused\n", mhz);
         return;
     }
