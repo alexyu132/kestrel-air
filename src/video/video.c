@@ -146,11 +146,13 @@ void video_race_set(int rung) {
     }
     race_last_refresh_ms = mono_ms();
     const int changed = rung != race_rung || race_failsafe;
+    const int old_rung = race_rung;
     race_rung = rung;
     race_failsafe = 0;
     if (!changed) return;   // 1 Hz refresh: no re-apply, no log
-    race_trim_permille = 1000;
-    race_guard_state.trim_permille = 1000;
+    // Carry guard trim across up-steps (run 37, race.h).
+    race_trim_permille = race_guard_carry_trim(old_rung, rung, race_trim_permille);
+    race_guard_state.trim_permille = race_trim_permille;
     race_guard_state.last_step_ms = 0;
     ring_cap_apply(race_rungs[rung].ring_cap_ms);
     radio_race_rung(rung);

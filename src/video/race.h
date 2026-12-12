@@ -73,3 +73,16 @@ static inline int race_guard_eval(race_guard *g, int64_t head_age_us, int depth,
     }
     return g->trim_permille;
 }
+
+// Guard trim across a rung change (run 37): an up-step keeps the
+// learned trim - resetting it forgot queue pressure the guard had
+// just measured and jumped share the full rung step into it;
+// recovery rides the existing +50/500 ms path. Down-steps and
+// fresh entry reset (share drops anyway / nothing learned).
+static inline int race_guard_carry_trim(int old_rung, int new_rung,
+                                        int trim_permille) {
+    if (old_rung >= 0 && new_rung >= 0 && new_rung < old_rung)
+        return trim_permille < 700 ? 700 : trim_permille > 1000 ? 1000
+                                                                 : trim_permille;
+    return 1000;
+}

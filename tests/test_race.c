@@ -36,4 +36,15 @@ void test_race(void) {
     CHECK(race_guard_eval(&g, 1000, 1, 1, 1, 4000) == 700); // busy+flag: pressure (700 floor via step)
     race_guard g2 = {1000, 0};
     CHECK(race_guard_eval(&g2, 1000, 1, 0, 0, 1000) == 1000);  // clean, no raise
+
+    // Guard trim carry (run 37): up-steps keep learned trim,
+    // down-steps / fresh entry reset, carried trim clamps.
+    CHECK(race_guard_carry_trim(2, 1, 750) == 750);
+    CHECK(race_guard_carry_trim(1, 0, 700) == 700);
+    CHECK(race_guard_carry_trim(2, 0, 800) == 800);
+    CHECK(race_guard_carry_trim(0, 1, 750) == 1000);
+    CHECK(race_guard_carry_trim(1, 2, 750) == 1000);
+    CHECK(race_guard_carry_trim(-1, 2, 750) == 1000);
+    CHECK(race_guard_carry_trim(2, 1, 100) == 700);
+    CHECK(race_guard_carry_trim(2, 1, 5000) == 1000);
 }
