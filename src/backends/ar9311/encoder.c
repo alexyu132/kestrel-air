@@ -789,6 +789,18 @@ int venc_create(int kbps) {
 			f->height == 544 ? (f->width == 960 ? "540-binned544" : "540-widthlie") :
 			f->width == 960 && f->height == 540 ?
 				(srows == 540 ? "540-rowbin" : "540-scaler") : "540-unknown";
+		if (nstrips == 1 && early_row) {
+			// Whole pictures take the same floor (run 41): the
+			// default mark at 64/90 of the height is under both
+			// 540p floors, so an unguarded whole-picture bench
+			// tears by design. Log-only at 1080p/720p (floor 0).
+			const int guarded = early_whole_row(height, early_row, floor);
+			if (guarded != early_row)
+				printf("video: WARNING whole-picture early row %d is under the %s floor %d per mille - "
+				       "mark runs row %d of %d\n",
+				       early_row, early_variant_running, floor, guarded, height);
+			early_row = guarded;
+		}
 		if (frac != frac_req)
 			printf("video: WARNING early strip %d per mille is under the %s floor %d - "
 			       "marks run %d per mille (a lower value tears strips in this mode; "
@@ -821,9 +833,9 @@ int venc_create(int kbps) {
 		// The settings record (run 38): one line per channel naming
 		// what a bench log's timing windows ran under.
 		printf("video: settings record: %dx%d@%d %s strips %d early requested %d "
-		       "effective %d floor %d per mille, %d kbps\n",
+		       "effective %d floor %d per mille whole-row %d, %d kbps\n",
 		       width, height, src_fps, early_variant_running, nstrips,
-		       frac_req, frac, floor, kbps);
+		       frac_req, frac, floor, nstrips == 1 ? early_row : 0, kbps);
 	}
 	if (request_buffers(capture_fd, CAPTURE, MMAP)) return -1;
 	for (unsigned int i = 0; i < BUFFERS; i++) {

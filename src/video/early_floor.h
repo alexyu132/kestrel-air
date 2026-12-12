@@ -56,6 +56,20 @@ static inline int early_floor_permille(int pic_h, int cap_w, int cap_h,
     return 900;
 }
 
+// The whole-picture mark row (run 41): a whole picture goes at
+// KA_EARLY_ROW (default 64/90 of the height, ~71%), which the strip
+// floor never guarded - at 540p that is under both floors (80/90%),
+// so a whole-picture 540 bench (strips lapsed or off) could tear by
+// design exactly as an unguarded strip would. Raise the mark to the
+// floor's row; 0 (no early mark, depth 2+) and unguarded modes pass
+// through unchanged, and a mark already past the floor stays.
+static inline int early_whole_row(int pic_h, int requested_row, int floor) {
+    if (requested_row <= 0 || floor <= 0 || pic_h <= 0) return requested_row;
+    int floor_row = pic_h * floor / 1000;
+    if (floor_row > pic_h - 1) floor_row = pic_h - 1;
+    return requested_row < floor_row ? floor_row : requested_row;
+}
+
 // What the marks actually run: OFF stays OFF, anything under the
 // floor is raised to it.
 static inline int early_frac_effective(int requested, int floor) {

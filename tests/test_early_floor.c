@@ -40,4 +40,15 @@ void test_early_floor(void) {
     CHECK(early_frac_effective(900, 900) == 900);
     CHECK(early_frac_effective(400, 0) == 400);
     CHECK(early_frac_effective(550, 0) == 550);
+
+    // Whole-picture mark guard (run 41): default row 384/540 (~71%)
+    // raises to the floor row; unguarded/off/past-floor unchanged.
+    CHECK(early_whole_row(540, 384, 900) == 486);
+    CHECK(early_whole_row(540, 384, 800) == 432);
+    CHECK(early_whole_row(1080, 768, 0) == 768);
+    CHECK(early_whole_row(720, 512, 0) == 512);
+    CHECK(early_whole_row(540, 0, 900) == 0);
+    CHECK(early_whole_row(540, 500, 900) == 500);
+    CHECK(early_whole_row(540, 486, 900) == 486);
+    CHECK(early_whole_row(540, 384, 1000) == 539);
 }

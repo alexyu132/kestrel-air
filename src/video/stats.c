@@ -24,7 +24,7 @@ static struct { int first[TSTAT], last[TSTAT], queue[TSTAT], write[TSTAT], nf, n
                 int phase[TSTAT]; int nph; double phase_period_us;
                 int strip_out[4][TSTAT]; int ns[4];
                 int strip_queue[4][TSTAT], strip_write[4][TSTAT]; int nsq[4];
-                int head_age[TSTAT], chip[TSTAT]; int nha, nchip;
+                int head_age[TSTAT], chip[TSTAT], depth[TSTAT]; int nha, nchip, ndepth;
                 unsigned depth_hist[7]; } ts;   // 0, 1, 2, 3, 4-7, 8-15, 16+
 
 static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
@@ -49,6 +49,7 @@ void tstat_phase(uint64_t ap_us, double frame_period_us) {
 void tstat_ring_sample(int depth, uint64_t head_age_us, int chip_bytes) {
     static const int bucket[] = {0, 1, 2, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5};
     ts.depth_hist[depth < 16 ? bucket[depth < 0 ? 0 : depth] : 6]++;
+    if (ts.ndepth < TSTAT) ts.depth[ts.ndepth++] = depth < 0 ? 0 : depth;
     if (ts.nha < TSTAT) ts.head_age[ts.nha++] = (int)head_age_us;
     if (chip_bytes >= 0 && ts.nchip < TSTAT) ts.chip[ts.nchip++] = chip_bytes;
 }
@@ -106,10 +107,26 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
                    ts.depth_hist[0], ts.depth_hist[1], ts.depth_hist[2], ts.depth_hist[3],
                    ts.depth_hist[4], ts.depth_hist[5], ts.depth_hist[6]);
             tstat_line("ring head age", ts.head_age, ts.nha);
+            // Depth and chip percentiles (run 41): the histogram
+            // buckets hide the tail the Ring Cap allowance is sized
+            // from; p50/p95/p99/max name it. Log-only.
+            if (ts.ndepth) {
+                qsort(ts.depth, ts.ndepth, sizeof(int), cmp_int);
+                printf("  %-26s n=%4d p50 %6d  p95 %6d  p99 %6d  max %6d slices\n",
+                       "ring depth", ts.ndepth,
+                       tstat_pct_sorted(ts.depth, ts.ndepth, 500),
+                       tstat_pct_sorted(ts.depth, ts.ndepth, 950),
+                       tstat_pct_sorted(ts.depth, ts.ndepth, 990),
+                       ts.depth[ts.ndepth - 1]);
+            }
             if (ts.nchip) {
                 qsort(ts.chip, ts.nchip, sizeof(int), cmp_int);
-                printf("  %-26s n=%4d p50 %6d  p99 %6d  max %6d bytes\n", "chip TX queue",
-                       ts.nchip, ts.chip[ts.nchip / 2], ts.chip[ts.nchip * 99 / 100],
+                printf("  %-26s n=%4d p50 %6d  p90 %6d  p95 %6d  p99 %6d  max %6d bytes\n",
+                       "chip TX queue", ts.nchip,
+                       tstat_pct_sorted(ts.chip, ts.nchip, 500),
+                       tstat_pct_sorted(ts.chip, ts.nchip, 900),
+                       tstat_pct_sorted(ts.chip, ts.nchip, 950),
+                       tstat_pct_sorted(ts.chip, ts.nchip, 990),
                        ts.chip[ts.nchip - 1]);
             }
             if (cap > 0)
@@ -121,7 +138,7 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
             if (video_race_rung() >= 0)
                 printf("  race R%d trim %d permille\n",
                        video_race_rung(), video_race_trim());
-            ts.nha = ts.nchip = 0;
+            ts.nha = ts.nchip = ts.ndepth = 0;
             memset(ts.depth_hist, 0, sizeof(ts.depth_hist));
             ts.nsq[0] = ts.nsq[1] = ts.nsq[2] = ts.nsq[3] = 0;
         }

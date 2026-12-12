@@ -22,6 +22,7 @@ int main(void) {
     test_camlock();
     test_race();
     test_early_floor();
+    test_queue_pct();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }
