@@ -44,6 +44,24 @@ static inline int race_share_permille(int rung, int mcs, int trim_permille) {
     return share * trim_permille / 1000;
 }
 
+// Bitrate Share A/B (run 44, VIDEO > Bitrate Share,
+// KA_CMD_BITRATE_SHARE): a flat share of throughput for the
+// bench A/B the round9 bitrate audit asked for, without the
+// rest of a Race rung (no resend cap, Ring Cap or focus QP).
+// 0 is CURRENT - today's strategy table, x82 and fps
+// coefficient exactly. A requested permille (menu 500/420/
+// 360, the R0/R1/R2 shares) bypasses strategy/x82/fps_coef
+// like a rung, but is capped at today's share at this MCS,
+// so it can only ever lower the target, never raise it at
+// low MCS where flat 50% would exceed 35%x82. Race rungs
+// win while active; Max Bitrate and the 40 Mbps ceiling
+// still bind after, in the caller.
+static inline int bitrate_share_permille(int requested, int mcs) {
+    if (requested <= 0) return 0;
+    const int base = race_base_permille(mcs);
+    return requested < base ? requested : base;
+}
+
 // Air-local guard: reacts to queue pressure the ground's 100 ms
 // score cannot see yet (retx-busy + ring head age/depth), trimming
 // the share in steps. Rate-limited (one step per 500 ms: every trim

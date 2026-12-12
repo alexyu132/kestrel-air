@@ -245,7 +245,9 @@ void dispatch(const uint8_t *p, int len) {
     // A kestrel-gnd's own command (it sends one in every link-up's handshake):
     // the ground on this link may ask for strips again, later than a stock one
     // would have shown itself.
-    if (id >= KA_CMD_MAX_KBPS && id <= KA_CMD_DEBUG540) video_strips_kestrel_ground();
+    if ((id >= KA_CMD_MAX_KBPS && id <= KA_CMD_DEBUG540) ||
+        id == KA_CMD_CODEC_CLOCK || id == KA_CMD_BITRATE_SHARE)
+        video_strips_kestrel_ground();
     switch (id) {
     case 0x01: if (len < 5) { puts("ground: argument missing"); break; }
                cfg_set("scenes", v); cfg_save(); image_set_scene(v); break;
@@ -346,6 +348,9 @@ void dispatch(const uint8_t *p, int len) {
     // Ring Cap, ms (0: off, today's bound). Live: the read thread takes it
     // at its next evaluation, and turning it off mid-pause resumes there.
     case KA_CMD_RING_CAP: if (len >= 5) video_set_ring_cap(v); break;
+    // Bitrate Share A/B, permille (0: CURRENT, today exactly). Live:
+    // the bitrate loop takes it at its next target computation.
+    case KA_CMD_BITRATE_SHARE: if (len >= 5) radio_set_bitrate_share(v); break;
     // The goggle's Link Profile for this unit's radio (u8; a ground that
     // sends it as a u32 still lands the index in the first byte).
     case KA_CMD_LINK_PROFILE: if (len >= 2) radio_set_link_profile(p[1]); break;

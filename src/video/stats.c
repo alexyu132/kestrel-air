@@ -15,6 +15,7 @@
 #include "imu/imu.h"
 #include "radio/radio.h"
 #include "video/video.h"
+#include "video/ringcap.h"
 
 // --bb-verbose: where each slice spends its time on the air, every 5 s.
 // capture (MPP PTS, CLOCK_MONOTONIC) -> out of the encoder -> the sender
@@ -25,6 +26,8 @@ static struct { int first[TSTAT], last[TSTAT], queue[TSTAT], write[TSTAT], nf, n
                 int strip_out[4][TSTAT]; int ns[4];
                 int strip_queue[4][TSTAT], strip_write[4][TSTAT]; int nsq[4];
                 int head_age[TSTAT], chip[TSTAT], depth[TSTAT]; int nha, nchip, ndepth;
+                int eff_age[TSTAT], chip_age[TSTAT]; int neff, nchip_age;
+                unsigned would8, would4;   // shadow cap trips (run 44)
                 unsigned depth_hist[7]; } ts;   // 0, 1, 2, 3, 4-7, 8-15, 16+
 
 static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
@@ -46,12 +49,23 @@ void tstat_phase(uint64_t ap_us, double frame_period_us) {
         ts.phase[ts.nph++] = (int)fmod((double)ap_us, frame_period_us);
 }
 
-void tstat_ring_sample(int depth, uint64_t head_age_us, int chip_bytes) {
+void tstat_ring_sample(int depth, uint64_t head_age_us, int chip_bytes,
+                       int64_t eff_age_us, int64_t chip_age_us) {
     static const int bucket[] = {0, 1, 2, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5};
     ts.depth_hist[depth < 16 ? bucket[depth < 0 ? 0 : depth] : 6]++;
     if (ts.ndepth < TSTAT) ts.depth[ts.ndepth++] = depth < 0 ? 0 : depth;
     if (ts.nha < TSTAT) ts.head_age[ts.nha++] = (int)head_age_us;
     if (chip_bytes >= 0 && ts.nchip < TSTAT) ts.chip[ts.nchip++] = chip_bytes;
+    // Verdict terms (run 44): only where a fresh chip sample
+    // made the eff age real; would-trip is the shadow count
+    // of slices an 8/4 ms cap would have paused on.
+    if (eff_age_us >= 0) {
+        if (ts.neff < TSTAT) ts.eff_age[ts.neff++] = (int)eff_age_us;
+        if (eff_age_us > 8000) ts.would8++;
+        if (eff_age_us > 4000) ts.would4++;
+    }
+    if (chip_age_us >= 0 && ts.nchip_age < TSTAT)
+        ts.chip_age[ts.nchip_age++] = (int)chip_age_us;
 }
 
 void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int last_slice, int strip) {
@@ -102,6 +116,8 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
             unsigned dropped = __atomic_exchange_n(&ringcap_dropped_capture, 0, __ATOMIC_RELAXED);
             unsigned stale_p = __atomic_exchange_n(&ringcap_stale_pics, 0, __ATOMIC_RELAXED);
             unsigned stale_s = __atomic_exchange_n(&ringcap_stale_slices, 0, __ATOMIC_RELAXED);
+            unsigned trims = __atomic_exchange_n(&ringcap_venc_downs, 0, __ATOMIC_RELAXED);
+            int chip_p50 = -1;
             int cap = video_ring_cap_ms();
             printf("  ring depth hist 0:%u 1:%u 2:%u 3:%u 4-7:%u 8-15:%u 16+:%u\n",
                    ts.depth_hist[0], ts.depth_hist[1], ts.depth_hist[2], ts.depth_hist[3],
@@ -121,6 +137,7 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
             }
             if (ts.nchip) {
                 qsort(ts.chip, ts.nchip, sizeof(int), cmp_int);
+                chip_p50 = tstat_pct_sorted(ts.chip, ts.nchip, 500);
                 printf("  %-26s n=%4d p50 %6d  p90 %6d  p95 %6d  p99 %6d  max %6d bytes\n",
                        "chip TX queue", ts.nchip,
                        tstat_pct_sorted(ts.chip, ts.nchip, 500),
@@ -131,14 +148,52 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
             }
             if (cap > 0)
                 printf("  ring cap %d ms: %u pauses (%u ms), %u dropped at capture, "
-                       "%u stale pictures (%u slices) dropped\n",
-                       cap, pauses, pause_ms, dropped, stale_p, stale_s);
+                       "%u stale pictures (%u slices) dropped, %u trims\n",
+                       cap, pauses, pause_ms, dropped, stale_p, stale_s, trims);
             else
                 printf("  ring cap off\n");
+            // Ring verdict (run 44): the fields that decide the
+            // chip allowance and the cap default from a flight
+            // log - eff-age percentiles, shadow would-trip
+            // slices at 8/4 ms (cap off: what it would have
+            // done; cap on: residual over-cap slices), chip
+            // p50 in pictures against the one-picture
+            // allowance, and the bitrate-share context the
+            // queue formed under. Log-only.
+            {
+                const int tgt = radio_tgt_bitrate();
+                const int vf = video_tgt_fps();
+                const int allow = ringcap_allowance_bytes(tgt, vf);
+                double eff50 = -1, eff95 = -1, eff99 = -1, effmax = -1;
+                if (ts.neff) {
+                    qsort(ts.eff_age, ts.neff, sizeof(int), cmp_int);
+                    eff50 = tstat_pct_sorted(ts.eff_age, ts.neff, 500) / 1000.0;
+                    eff95 = tstat_pct_sorted(ts.eff_age, ts.neff, 950) / 1000.0;
+                    eff99 = tstat_pct_sorted(ts.eff_age, ts.neff, 990) / 1000.0;
+                    effmax = ts.eff_age[ts.neff - 1] / 1000.0;
+                }
+                double cage95 = -1;
+                if (ts.nchip_age) {
+                    qsort(ts.chip_age, ts.nchip_age, sizeof(int), cmp_int);
+                    cage95 = tstat_pct_sorted(ts.chip_age, ts.nchip_age, 950) / 1000.0;
+                }
+                printf("  ring verdict: eff-age n=%d p50 %.2f p95 %.2f p99 %.2f max %.2f ms, "
+                       "chip-age p95 %.2f ms, would-trip8 %u would-trip4 %u slices, "
+                       "allowance %d B/pic chip-p50 %.2f pic, share %d permille "
+                       "tgt %d kbps thr %d mcs %d\n",
+                       ts.neff, eff50, eff95, eff99, effmax, cage95,
+                       ts.would8, ts.would4, allow,
+                       allow > 0 && chip_p50 >= 0
+                           ? (double)chip_p50 / allow : -1.0,
+                       radio_bitrate_share(), tgt,
+                       radio_throughput(), radio_mcs());
+            }
             if (video_race_rung() >= 0)
                 printf("  race R%d trim %d permille\n",
                        video_race_rung(), video_race_trim());
             ts.nha = ts.nchip = ts.ndepth = 0;
+            ts.neff = ts.nchip_age = 0;
+            ts.would8 = ts.would4 = 0;
             memset(ts.depth_hist, 0, sizeof(ts.depth_hist));
             ts.nsq[0] = ts.nsq[1] = ts.nsq[2] = ts.nsq[3] = 0;
         }

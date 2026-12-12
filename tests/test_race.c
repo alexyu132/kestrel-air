@@ -37,6 +37,18 @@ void test_race(void) {
     race_guard g2 = {1000, 0};
     CHECK(race_guard_eval(&g2, 1000, 1, 0, 0, 1000) == 1000);  // clean, no raise
 
+    // Bitrate Share A/B (run 44): 0 is CURRENT (no override),
+    // menu shares pass at high MCS, and the cap at today's
+    // share means it never raises the target at low MCS.
+    CHECK(bitrate_share_permille(0, 8) == 0);
+    CHECK(bitrate_share_permille(-5, 8) == 0);
+    CHECK(bitrate_share_permille(500, 8) == 500);
+    CHECK(bitrate_share_permille(420, 0) == 420);
+    CHECK(bitrate_share_permille(360, 8) == 360);
+    CHECK(bitrate_share_permille(500, -1) == 410);
+    CHECK(bitrate_share_permille(500, -2) == 287);
+    CHECK(bitrate_share_permille(1000, 8) == 574);
+
     // Guard trim carry (run 37): up-steps keep learned trim,
     // down-steps / fresh entry reset, carried trim clamps.
     CHECK(race_guard_carry_trim(2, 1, 750) == 750);

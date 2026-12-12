@@ -47,6 +47,8 @@ int  radio_relay_vbuf(void);
 int  radio_relay_bb_left(void);
 void radio_relay_update(const uint8_t *b, int n);
 void radio_set_max_kbps(int kbps);         // the goggle's cap on the video bitrate, 0 = none (sky cmd 0x40)
+void radio_set_bitrate_share(int permille); // VIDEO > Bitrate Share A/B, 0 = CURRENT (sky cmd 0x53)
+int  radio_bitrate_share(void);            // the requested share permille, 0 = CURRENT (5 s lines)
 void radio_bandwidth_request(int gear);   // video link TX bandwidth, 0..5 = 1.25..40 MHz (sky cmd 0x24)
 void radio_set_max_bw(int mhz);           // the goggle's cap on the video link bandwidth, 20 or 40 MHz (sky cmd 0x41)
 void radio_set_link_profile(int profile);

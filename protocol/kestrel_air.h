@@ -211,6 +211,24 @@
                                // 0x4c is the next free command (0x40..0x4b
                                // are taken).
 
+#define KA_CMD_BITRATE_SHARE 0x53 // u32 LE permille: VIDEO > Bitrate
+                               // Share, the A/B test setting (run 44).
+                               // 0 = CURRENT (the default: today's
+                               // strategy share x82 and fps
+                               // coefficient exactly); else a flat
+                               // share of throughput (menu 500/420/
+                               // 360, the Race rung shares) bypassing
+                               // strategy/x82/fps_coef, capped at
+                               // today's share at the current MCS so
+                               // it never raises the target. Race
+                               // rungs win while active; Max Bitrate
+                               // and 40 Mbps still bind. Starts at 0
+                               // every start. An air unit that takes
+                               // it says bitrateshare=1 in its info.
+                               // 0x53 is the next free command
+                               // (0x40..0x52 are taken; 0x50/0x51 are
+                               // KA_MSG_INFO/FRAME).
+
 // ---- the video packet ----------------------------------------------------------
 // 00 00 00 01 | header (42) | extras (12) | slice | ee 29 55 9f
 #define KA_PKT_START    4

@@ -14,8 +14,12 @@ void tstat_phase(uint64_t ap_us, double frame_period_us);
 // (now - t_got), and the chip TX queue's bytes (-1: no fresh sample).
 // Log-only: the depth histogram and head-age/chip percentiles of the 5 s
 // lines, sampled whether Ring Cap is on or off, so a flight with it off
-// still sizes the queue it would bound.
-void tstat_ring_sample(int depth, uint64_t head_age_us, int chip_bytes);
+// still sizes the queue it would bound. eff_age_us/chip_age_us are the
+// verdict terms (run 44: head + chip age-equivalent, -1 where no fresh
+// chip sample exists) for the eff-age percentiles and shadow would-trip
+// counts at 8/4 ms.
+void tstat_ring_sample(int depth, uint64_t head_age_us, int chip_bytes,
+                       int64_t eff_age_us, int64_t chip_age_us);
 
 // Ring Cap's counters since the last 5 s line (video.c owns them, the
 // timing print reads and resets them): pauses and their total length,
@@ -24,6 +28,7 @@ void tstat_ring_sample(int depth, uint64_t head_age_us, int chip_bytes);
 extern volatile unsigned ringcap_pauses, ringcap_pause_ms;
 extern volatile unsigned ringcap_stale_pics, ringcap_stale_slices;
 extern volatile unsigned ringcap_dropped_capture;
+extern volatile unsigned ringcap_venc_downs;   // cap-trip bitrate trims (run 44)
 
 // A percentile of a sorted sample array (run 41, chip/ring logging):
 // q_permille 0..1000, index q*(n-1)/1000 - the same index the screen

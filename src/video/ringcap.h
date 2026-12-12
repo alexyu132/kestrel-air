@@ -48,6 +48,23 @@ static inline uint64_t ringcap_chip_age_us(int chip_bytes, int tgt_kbps, int fps
     return (uint64_t)(excess * 8000 / tgt_kbps);   // bytes*8 bits / kbps = ms
 }
 
+// Verdict helpers (run 44, log-only): the one-picture chip
+// allowance in bytes at the target bitrate, and the effective
+// age the cap judges (head age + chip age-equivalent). The 5 s
+// verdict line prints allowance beside chip p50 in pictures -
+// if chip p50 is far under one picture the allowance is hiding
+// real age and should halve; eff-age percentiles and the
+// shadow would-trip counts (cap off) say what an 8/4 ms cap
+// would have done on that flight before anyone enables it.
+static inline int ringcap_allowance_bytes(int tgt_kbps, int fps) {
+    if (tgt_kbps <= 0 || fps <= 0) return 0;
+    return (int)((int64_t)tgt_kbps * 1000 / (8 * fps));
+}
+static inline uint64_t ringcap_eff_age_us(int64_t head_age_us,
+                                          uint64_t chip_age_us) {
+    return (head_age_us > 0 ? (uint64_t)head_age_us : 0) + chip_age_us;
+}
+
 // One evaluation, from the read thread. cap_ms 0 is off: it never pauses,
 // and it resumes a pause it was holding (the setting turned off mid-pause
 // must not leave the encoder stopped). head_age_us is the oldest queued
@@ -61,7 +78,7 @@ static inline int ringcap_eval(ringcap_state *s, int cap_ms, int64_t head_age_us
         s->paused = 0;
         return RINGCAP_RESUME;
     }
-    uint64_t eff = (head_age_us > 0 ? (uint64_t)head_age_us : 0) + chip_age_us;
+    uint64_t eff = ringcap_eff_age_us(head_age_us, chip_age_us);
     uint64_t cap_us = (uint64_t)cap_ms * 1000;
     if (!s->paused) {
         if (eff <= cap_us) return 0;

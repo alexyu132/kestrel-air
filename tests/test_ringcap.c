@@ -35,6 +35,21 @@ void test_ringcap(void) {
     CHECK(ringcap_eval(&s, 0, 9000, 4, 0, 1102000) == RINGCAP_RESUME);
     CHECK(ringcap_eval(&s, 0, 9000, 4, 0, 1103000) == 0);
 
+    // Verdict helpers (run 44): allowance is one picture at
+    // target (25 Mbps/60 fps = 52083 B), eff age is the sum
+    // the cap judges, unknowns read 0.
+    CHECK(ringcap_allowance_bytes(25000, 60) == 52083);
+    CHECK(ringcap_allowance_bytes(0, 60) == 0);
+    CHECK(ringcap_allowance_bytes(25000, 0) == 0);
+    CHECK(ringcap_eff_age_us(3000, 2000) == 5000);
+    CHECK(ringcap_eff_age_us(-1, 2000) == 2000);
+    CHECK(ringcap_eff_age_us(0, 0) == 0);
+    // Chip age past the allowance: 2 pictures queued at
+    // 25 Mbps/60 is one picture of excess = 16.7 ms.
+    CHECK(ringcap_chip_age_us(2 * 52083, 25000, 60) > 16000 &&
+          ringcap_chip_age_us(2 * 52083, 25000, 60) < 17500);
+    CHECK(ringcap_chip_age_us(52083, 25000, 60) == 0);
+
     // An empty ring can still trip on the chip term alone, and the chip
     // term holds the resume the same way.
     ringcap_state c = {0};

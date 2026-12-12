@@ -83,9 +83,11 @@ static ringcap_state ringcap;              // the read thread's alone
 volatile unsigned ringcap_pauses, ringcap_pause_ms;
 volatile unsigned ringcap_stale_pics, ringcap_stale_slices;
 volatile unsigned ringcap_dropped_capture;
-// The chip TX queue's bytes, sampled by the send thread while the cap is on
-// (radio_ringbuf_left is a radio round trip: at most every 4 ms, and never
-// with the cap off, so off costs no extra radio traffic).
+volatile unsigned ringcap_venc_downs;   // cap-trip trims (run 44 verdict)
+// The chip TX queue's bytes, sampled by the send thread: every 4 ms
+// while the cap is on (it judges the age sum), and cap-off from the
+// backlog check's existing ~50 ms round trip for the verdict lines
+// (run 44), so off still costs no extra radio traffic.
 static volatile int chip_bytes = -1;
 static volatile uint64_t chip_sample_us;
 
@@ -232,7 +234,10 @@ static void ring_cap_poll(void) {
                    cap, head_age > 0 ? head_age / 1000.0 : 0.0, chip_age / 1000.0,
                    ring_count());
         }
-        if (act & RINGCAP_VENC_DOWN) venc_down(6);
+        if (act & RINGCAP_VENC_DOWN) {
+            __atomic_add_fetch(&ringcap_venc_downs, 1, __ATOMIC_RELAXED);
+            venc_down(6);
+        }
     }
     if (act & RINGCAP_RESUME) {
         uint64_t held_ms = (now - ringcap.pause_since_us) / 1000;
@@ -716,8 +721,24 @@ static void *send_thread(void *arg) {
         // on or off: the off flight is what sizes the queue.
         {
             uint64_t now_us = mono_us();
-            int chip = cap > 0 && now_us - chip_sample_us < 50000 ? chip_bytes : -1;
-            tstat_ring_sample(ring_count(), now_us > t_got ? now_us - t_got : 0, chip);
+            // Chip sample freshness: 50 ms while the cap polls
+            // it every 4 ms; cap off it rides the backlog
+            // check below (~50 ms cadence, already paid for),
+            // so logging accepts 150 ms there (run 44: the
+            // off flight's chip/eff-age verdict was blind).
+            const uint64_t fresh_us = cap > 0 ? 50000 : 150000;
+            int chip = chip_sample_us && now_us - chip_sample_us < fresh_us
+                           ? chip_bytes : -1;
+            const uint64_t head_age = now_us > t_got ? now_us - t_got : 0;
+            int64_t eff_age = -1, chip_age = -1;
+            if (chip >= 0) {
+                chip_age = (int64_t)ringcap_chip_age_us(
+                    chip, radio_tgt_bitrate(), fps > 0 ? fps : venc_fps);
+                eff_age = (int64_t)ringcap_eff_age_us(
+                    (int64_t)head_age, (uint64_t)chip_age);
+            }
+            tstat_ring_sample(ring_count(), head_age, chip,
+                              eff_age, chip_age);
         }
 
         // The radio's own backlog on port 3 trims the rate.
@@ -727,6 +748,14 @@ static void *send_thread(void *arg) {
             last_check = now;
             int left = radio_ringbuf_left();
             if (left >= 0) {
+                // Verdict sample (run 44): this round trip is
+                // already paid; keep the local chip queue for
+                // the 5 s lines even with Ring Cap off (the
+                // cap-on 4 ms sampler above overwrites it).
+                if (cap <= 0) {
+                    chip_bytes = left;
+                    chip_sample_us = mono_us();
+                }
                 if (radio_relay_mode() && radio_relay_bb_left() > left) left = radio_relay_bb_left();
                 int tgt = radio_tgt_bitrate();
                 int lim = (int)((tgt / 8.0) * 1024.0 / 60.0);

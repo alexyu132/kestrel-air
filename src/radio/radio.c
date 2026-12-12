@@ -72,6 +72,25 @@ static uint64_t disconnect_at;
 volatile int r_bw_cur = 2, r_bw_prev = -1;
 volatile uint64_t r_bw_at;
 volatile int r_max_kbps;
+// Bitrate Share A/B (run 44): requested flat share permille,
+// 0 = CURRENT (today exactly). Starts 0 every start; only the
+// ground's saved setting sends anything else.
+static volatile int r_share_permille;
+void radio_set_bitrate_share(int permille) {
+    if (permille < 0 || permille > 1000) {
+        printf("radio: bitrate share %d permille refused (0 CURRENT, else 1..1000)\n",
+               permille);
+        return;
+    }
+    if (permille == r_share_permille) return;
+    r_share_permille = permille;
+    if (permille)
+        printf("radio: bitrate share %d permille flat (A/B test, capped at today's share)\n",
+               permille);
+    else
+        puts("radio: bitrate share CURRENT (today's share)");
+}
+int radio_bitrate_share(void) { return r_share_permille; }
 
 // ADC (battery) and the register block values.
 int r_adc_state;
@@ -527,6 +546,18 @@ int radio_tgt_bitrate(void) {
     if (race_rung >= 0 && thr) {
         const int eff = relay > 0 && relay < thr ? relay : thr;
         kbps = eff * race_share_permille(race_rung, m, video_race_trim()) / 1000;
+        if (kbps < 128) kbps = 128;
+        if (r_max_kbps > 0 && kbps > r_max_kbps) kbps = r_max_kbps;
+        return kbps > 40000 ? 40000 : kbps;
+    }
+    // Bitrate Share A/B (run 44): flat share, capped at
+    // today's (race.h bitrate_share_permille), bypassing
+    // strategy/x82/fps_coef like a rung. Race above wins.
+    // 0 (CURRENT, the default) falls through to today exactly.
+    const int share = bitrate_share_permille(r_share_permille, m);
+    if (share > 0 && thr) {
+        const int eff = relay > 0 && relay < thr ? relay : thr;
+        kbps = eff * share / 1000;
         if (kbps < 128) kbps = 128;
         if (r_max_kbps > 0 && kbps > r_max_kbps) kbps = r_max_kbps;
         return kbps > 40000 ? 40000 : kbps;

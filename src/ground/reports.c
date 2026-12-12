@@ -174,7 +174,7 @@ static void send_info(void) {
                             * video path, both backends: always advertised.
                             * It starts off; only the ground's saved
                             * setting turns it on. */
-                           "ringcap=1\n"
+                           "ringcap=1\nbitrateshare=1\n"
                            /* Link Profile for this radio (KA_CMD_LINK_
                             * PROFILE): only an Open8030 radio has the
                             * profiles to switch, so only it advertises
