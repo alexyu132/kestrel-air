@@ -4,20 +4,25 @@
 #include "file.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+// NULL with errno saying why (run 55): ENOENT is a file not made yet;
+// anything else is a file that exists and could not be read, which a
+// caller must not treat as empty and overwrite.
 char *json_slurp(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { int e = errno; fclose(f); errno = e; return NULL; }
     long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (n < 0 || fseek(f, 0, SEEK_SET) != 0) { int e = errno ? errno : EIO; fclose(f); errno = e; return NULL; }
     char *b = malloc(n + 1);
-    if (b && fread(b, 1, n, f) != (size_t)n) { free(b); b = NULL; }
-    if (b) b[n] = 0;
+    if (!b) { fclose(f); errno = ENOMEM; return NULL; }
+    if (fread(b, 1, n, f) != (size_t)n) { free(b); fclose(f); errno = EIO; return NULL; }
+    b[n] = 0;
     fclose(f);
     return b;
 }

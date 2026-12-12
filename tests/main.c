@@ -27,6 +27,7 @@ int main(void) {
     test_led();
     test_imu();
     test_bus_watch();
+    test_config();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

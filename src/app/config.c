@@ -14,6 +14,7 @@
 #include "common/file.h"
 #include "app/settings.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,17 +47,45 @@ static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 
 int cfg_load(void) {
     char *doc = json_slurp(CFG_PATH);
-    if (!doc) {                      // a fresh unit: write the defaults
-        cfg_save();
+    if (!doc) {
+        if (errno != ENOENT) {
+            // Run 55: there but unreadable was read as a fresh unit
+            // and the defaults written over every stored setting.
+            printf("config: %s exists but could not be read (%s) - defaults in "
+                   "use, file left alone\n", CFG_PATH, strerror(errno));
+            return -2;
+        }
+        cfg_save();                  // a fresh unit: write the defaults
         return -1;
     }
     const char *p = doc;
     json_node *root = json_parse(&p);
+    // Run 55: what this load drops was silent, and the next save
+    // rewrites the file without it - a newer stock key, a value in
+    // another form, a duplicate. Count them in one line. A file
+    // that is not an object at all applies nothing.
+    int applied = 0, unknown = 0, not_number = 0, duplicates = 0;
     pthread_mutex_lock(&mtx);
-    for (json_node *k = root->type == 'o' ? root->kids : NULL; k; k = k->next)
-        for (int i = 0; i < NKEYS; i++)
-            if (k->key && !strcmp(k->key, keys[i].key) && k->type == 'n') keys[i].val = atoi(k->text);
+    if (root->type == 'o') {
+        for (json_node *k = root->kids; k; k = k->next) {
+            int i = 0;
+            while (i < NKEYS && (!k->key || strcmp(k->key, keys[i].key))) i++;
+            if (i == NKEYS) { unknown++; continue; }
+            if (k->type != 'n') { not_number++; continue; }
+            for (json_node *e = root->kids; e != k; e = e->next)
+                if (e->key && !strcmp(e->key, k->key)) { duplicates++; break; }
+            keys[i].val = atoi(k->text);
+            applied++;
+        }
+    }
     pthread_mutex_unlock(&mtx);
+    if (root->type != 'o')
+        printf("config: %s is not a JSON object - no settings applied, defaults "
+               "in use (the next save rewrites it)\n", CFG_PATH);
+    else if (unknown || not_number || duplicates)
+        printf("config: %s: %d setting(s) applied, %d unknown key(s) and %d "
+               "non-number value(s) dropped at the next save, %d duplicate(s), "
+               "last wins\n", CFG_PATH, applied, unknown, not_number, duplicates);
     json_free(root);
     free(doc);
     return 0;
@@ -125,10 +154,23 @@ int cfg_json_ints(const char *path, const char *key, int *v, int max) {
 // other member stays as it was. A missing file starts an empty object.
 int cfg_json_set(const char *path, const char *key, const char *value_json) {
     char *doc = json_slurp(path);
+    if (!doc && errno != ENOENT) {
+        // Run 55: an unreadable pairing file was treated as empty
+        // and overwritten with the one new key - pairing gone.
+        printf("config: %s exists but could not be read (%s) - not overwriting it\n",
+               path, strerror(errno));
+        return -1;
+    }
     const char *p = doc ? doc : "{}";
     json_node *root = json_parse(&p);
     free(doc);
-    if (root->type != 'o') { json_free(root); root = calloc(1, sizeof(*root)); root->type = 'o'; }
+    if (root->type != 'o') {
+        // Run 55: a corrupt file was silently replaced by an object
+        // holding only the new key. Refuse; what is there stays.
+        printf("config: %s is not a JSON object - not overwriting it\n", path);
+        json_free(root);
+        return -1;
+    }
     const char *vp = value_json;
     json_node *val = json_parse(&vp), **pk = &root->kids;
     for (; *pk; pk = &(*pk)->next)

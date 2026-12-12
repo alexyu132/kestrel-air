@@ -8,7 +8,7 @@ typedef struct json_node {
     struct json_node *kids, *next;
 } json_node;
 
-char      *json_slurp(const char *path);              // the whole file, NUL-terminated; NULL if missing
+char      *json_slurp(const char *path);              // the whole file, NUL-terminated; NULL + errno if not (ENOENT: not made yet)
 json_node *json_parse(const char **pp);               // parse at *pp, advancing it
 void       json_free(json_node *n);                   // a node and everything after it
 int        json_write(const char *path, const json_node *root);   // atomic durable replacement; -1 on failure

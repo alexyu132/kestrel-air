@@ -210,7 +210,7 @@ int app_run(volatile sig_atomic_t *keep_running) {
         return 0;
     }
     board_leds_boot();
-    if (cfg_load()) printf("app: no %s, wrote the defaults\n", CFG_PATH);
+    if (cfg_load() == -1) printf("app: no %s, wrote the defaults\n", CFG_PATH);
     platform_sensor_boot();
     // Ours: the sensor before the first pipeline, so that a stored 864p120 is
     // run the way this sensor runs it (the pipeline fails on an unknown one).

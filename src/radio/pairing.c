@@ -85,6 +85,9 @@ int radio_match(int timeout_ms, uint8_t mac[4]) {
 
 restore:
     puts(err);
+    // Run 55: err-3/err-5 reached here with r_pairing still set, so
+    // the battery ADC waited for a pairing that had already failed.
+    if (r_pairing) { r_pairing = 0; puts("radio: pairing: flag cleared on the way out"); }
     r_gnd_n = saved_gnd_n;
     puts("radio: pairing: restoring the work channel list");
     if (r_set(0x0023, wl, sizeof(wl)) != 0) puts("radio: pairing: restoring the work channel list failed");

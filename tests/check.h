@@ -29,3 +29,4 @@ void test_queue_pct(void);
 void test_led(void);
 void test_imu(void);
 void test_bus_watch(void);
+void test_config(void);

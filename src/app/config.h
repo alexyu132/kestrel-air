@@ -5,7 +5,7 @@
 const char *cfg_path(void);
 const char *cfg_peer_path(void);
 
-int  cfg_load(void);                        // -1 if the file is missing
+int  cfg_load(void);                        // -1 missing (defaults written), -2 unreadable (left alone)
 int  cfg_get(const char *key, int def);
 void cfg_set(const char *key, int val);
 int  cfg_save(void);

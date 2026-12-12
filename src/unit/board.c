@@ -126,9 +126,16 @@ static void save_peer_mac(const uint8_t m[4]) {
     }
     char arr[64];
     snprintf(arr, sizeof(arr), "[\"0x%02X\", \"0x%02X\", \"0x%02X\", \"0x%02X\"]", m[0], m[1], m[2], m[3]);
-    if (cfg_json_set(USER_CFG, "save_candidate_position", "0") ||
-        cfg_json_set(USER_CFG, "bb_mac_addr_0", arr)) {
-        puts("board: paired, but saving receiver settings failed");
+    // Two writes, not one transaction (run 55): name the stage that
+    // failed, so a half-saved pairing reads as what it is. Position
+    // first: a cut between them keeps the old ground, not a new
+    // ground at a stale ring position.
+    if (cfg_json_set(USER_CFG, "save_candidate_position", "0")) {
+        puts("board: paired, but saving the ring position failed - ground not saved");
+        return;
+    }
+    if (cfg_json_set(USER_CFG, "bb_mac_addr_0", arr)) {
+        puts("board: paired, ring position saved but the ground itself failed to save");
         return;
     }
     printf("board: saved ground %d, mac=[%02X %02X %02X %02X]\n", 0, m[0], m[1], m[2], m[3]);
