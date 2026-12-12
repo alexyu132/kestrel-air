@@ -275,12 +275,21 @@ int app_run(volatile sig_atomic_t *keep_running) {
            (unsigned long long)(mono_ms() - boot_start_ms));
     if (!radio_init_failed && camera) ready(1);
 
+    int camera_retries = 0;
     for (int waited = 0; *keep_running; waited++) {
         usleep(100000);
         // Without a camera: try it again now and then, never while pairing.
         if (camera || waited < CAMERA_RETRY_S * 10 || board_pairing()) continue;
         waited = 0;
-        if (camera_try(&w, &h, &f, &sf, angle, "camera retry")) continue;
+        // Run 54: a failing retry was silent between pipeline lines,
+        // so a camera that never comes back read as a unit doing
+        // nothing. Count them; the 30 s cadence is unchanged.
+        if (camera_try(&w, &h, &f, &sf, angle, "camera retry")) {
+            fprintf(stderr, "app: camera retry %d failed - again in %d s "
+                            "(radio and pair key still run)\n",
+                    ++camera_retries, CAMERA_RETRY_S);
+            continue;
+        }
         camera = 1;
         atomic_store(&shared.camera_failed, 0);
         puts("app: camera up");

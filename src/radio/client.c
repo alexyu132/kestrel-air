@@ -16,6 +16,7 @@ void bbc_bus_watchdog_start(void);   // below
 #include <unistd.h>
 
 #include "common/clock.h"
+#include "radio/bus_watch.h"
 
 static pthread_mutex_t conn_mtx = PTHREAD_MUTEX_INITIALIZER;
 static bb_host_t *bb_host;
@@ -239,7 +240,20 @@ static void *bus_watchdog(void *arg) {
             else if (sscanf(line, "uploads %llu", &n) == 1) { uploads = n; have_uploads = 1; }
         }
         fclose(f);
-        if (!have_uploads) continue;
+        if (!have_uploads) {
+            // Run 54: blind was silent - a stats file without the
+            // uploads line (a driver that does not report it) left
+            // the watchdog polling forever, watching nothing, with
+            // no trace. Said once; the poll itself is unchanged.
+            static int blind_said;
+            if (!blind_said) {
+                blind_said = 1;
+                printf("radio: bus watchdog blind - %s has no uploads line, "
+                       "a wedged bus will not be caught\n", ARLINK_STATS);
+                fflush(stdout);
+            }
+            continue;
+        }
         if (!seen) {                    // what came before this process is not counted
             seen = 1;
             uploads0 = uploads;
@@ -251,7 +265,15 @@ static void *bus_watchdog(void *arg) {
             radio_lost("the radio's firmware was uploaded again (the chip reset)");
 
         const uint64_t now = mono_ms();
-        const unsigned long long new_errors = errors - errors0, new_frames = frames - frames0;
+        // Run 54: a counter going backwards is the stats re-basing
+        // under us, not billions of new errors (unsigned underflow
+        // used to exit for a reboot on the spot). Re-baseline and
+        // say so once per run of errors.
+        int rebased = 0;
+        const unsigned long long new_errors = bus_counter_delta(errors, errors0, &rebased);
+        const unsigned long long new_frames = bus_counter_delta(frames, frames0, NULL);
+        if (rebased && !run_start)
+            printf("radio: bus stats counters went backwards - re-baselined, not a wedge\n");
         errors0 = errors;
         frames0 = frames;
         if (new_errors) {

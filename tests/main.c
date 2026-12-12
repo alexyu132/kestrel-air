@@ -26,6 +26,7 @@ int main(void) {
     test_queue_pct();
     test_led();
     test_imu();
+    test_bus_watch();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

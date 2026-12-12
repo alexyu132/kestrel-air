@@ -421,14 +421,23 @@ static int recover(const char *what)
 	uint64_t now = mono_us();
 	if (!since || now - since > 60000000) { since = now; count = 0; }
 	if (++count > RECOVER_MAX && height != 540) {
-		fprintf(stderr, "video: %d camera/encoder faults in a minute\n", count);
+		fprintf(stderr, "video: %d camera/encoder faults in a minute at %dx%d - "
+				"exiting for the supervisor\n", count, width, height);
 		exit(EXIT_FAILURE);
 	}
 	if (height == 540 && (!received || count > 1)) {
-		fprintf(stderr, "video: 960x540 fault (%s) - falling back to 1920x1080@60\n", what);
+		fprintf(stderr, "video: 960x540 fault (%s, %s, fault %d this minute) - "
+				"falling back to 1920x1080@60\n", what,
+			received ? "after pictures" : "no picture yet", count);
 		venc_fallback_540 = 1;
 	}
-	printf("video: %s - a new encoder channel (%d this minute)\n", what, count);
+	// Run 54: name the verdict the same way every time - remake,
+	// fall back, or exit - with the mode and whether pictures had
+	// flowed, so a stall log reads as one of the three recoveries
+	// without reconstructing it from the fault count.
+	printf("video: %s at %dx%d (%s) - a new encoder channel (fault %d this minute, "
+	       "exit past %d)\n", what, width, height,
+	       received ? "after pictures" : "no picture yet", count, RECOVER_MAX);
 	cleanup();
 	return -1;
 }
