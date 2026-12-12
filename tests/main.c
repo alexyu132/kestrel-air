@@ -24,6 +24,7 @@ int main(void) {
     test_race();
     test_early_floor();
     test_queue_pct();
+    test_led();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

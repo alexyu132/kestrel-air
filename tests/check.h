@@ -26,3 +26,4 @@ void test_camlock(void);
 void test_race(void);
 void test_early_floor(void);
 void test_queue_pct(void);
+void test_led(void);

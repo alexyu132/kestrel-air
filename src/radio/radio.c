@@ -360,7 +360,14 @@ void radio_set_mcs_policy(void) {
 }
 
 void radio_set_uart_mode(int mode) {
-    if (!platform_radio_board_controls()) return;
+    // Run 51: silent either way - on the P1 (no verified board
+    // controls) the ground's UART mode ask does nothing, and a serial
+    // bench could not tell applied from ignored.
+    if (!platform_radio_board_controls()) {
+        printf("radio: UART mode %d asked, ignored on this board\n", mode);
+        return;
+    }
+    printf("radio: UART mode %d\n", mode);
     uint8_t a[2] = { 2, (uint8_t)mode };
     r_dispatch(0x8f, a, 2);
 }

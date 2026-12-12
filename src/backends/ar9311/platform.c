@@ -124,8 +124,15 @@ void platform_led_set(int red, int on) {
     const char *path = red ? "/sys/class/leds/p1-air:status-0/brightness" :
                              "/sys/class/leds/p1-air:status-1/brightness";
     int fd = open(path, O_WRONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    if (write(fd, on ? "1" : "0", 1) < 0) { /* LED faults must not stop video */ }
+    // Run 51: a missing LED was silent at 10 Hz - a dark unit read as a
+    // state. Say it once per colour; faults still must not stop video.
+    static int warned[2];
+    if (fd < 0) {
+        if (!warned[red ? 0 : 1]++) printf("platform: no LED at %s\n", path);
+        return;
+    }
+    if (write(fd, on ? "1" : "0", 1) < 0 && !warned[red ? 0 : 1]++)
+        printf("platform: LED write failed at %s\n", path);
     close(fd);
 }
 

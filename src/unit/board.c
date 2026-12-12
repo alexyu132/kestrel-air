@@ -17,6 +17,7 @@
 // whose sensor our driver does not know: the key did nothing at all).
 
 #include "unit/board.h"
+#include "unit/led_state.h"
 #include "platform/platform.h"
 #include "video/video.h"
 #include "app/state.h"
@@ -58,10 +59,21 @@ void board_leds_boot(void) { led(0, 1); }
 static void *led_thread(void *arg) {
     (void)arg;
     int T = 0, TG = 0, B = 0, P = 0;
+    enum led_state shown = LED_OK;
+    int first = 1;
     for (;;) {
         usleep(100000);
         int down = !radio_connected(), stalled = video_stream_flag == 0;
-        if (radio_init_failed) {                  // 2 s red blinking, 1 s dark, 1 s green
+        // Run 51: LED changes were visible only on the unit - a bench
+        // log could not say what it showed in a window.
+        const enum led_state state = led_state_decide(
+            radio_init_failed, shared.cpu_hot, pairing,
+            atomic_load(&shared.camera_failed), down, stalled);
+        if (first || state != shown) {
+            printf("board: LED %s\n", led_state_name(state));
+            shown = state; first = 0;
+        }
+        if (state == LED_RADIO_FAILED) {                  // 2 s red blinking, 1 s dark, 1 s green
             if (P <= 1) {
                 gpio_set(LED_R, ~B & 1);
                 gpio_set(LED_G, 0);
@@ -74,19 +86,19 @@ static void *led_thread(void *arg) {
                 B ^= 1;
                 if (B == 0) P = 0;
             }
-        } else if (shared.cpu_hot) {              // red and green alternating, 200 ms
+        } else if (state == LED_CPU_HOT) {              // red and green alternating, 200 ms
             if (++T >= 2) {
                 T = 0;
                 if (TG) led(1, 0); else led(0, 1);
                 TG ^= 1;
             }
-        } else if (pairing) {                  // solid red
+        } else if (state == LED_PAIRING) {                  // solid red
             led(1, 0);
-        } else if (atomic_load(&shared.camera_failed)) {   // ours: red blinking 500 ms
+        } else if (state == LED_CAMERA_FAILED) {   // ours: red blinking 500 ms
             if (++T >= 5) { T = 0; led(TG, 0); TG ^= 1; }
-        } else if (down) {                     // green blinking 200 ms
+        } else if (state == LED_NO_LINK) {                     // green blinking 200 ms
             if (++T >= 2) { T = 0; led(0, TG); TG ^= 1; }
-        } else if (stalled) {                  // green blinking 1 s
+        } else if (state == LED_STALLED) {                  // green blinking 1 s
             if (++T >= 10) { T = 0; led(0, TG); TG ^= 1; }
         } else {                               // solid green
             led(0, 1);
@@ -237,6 +249,16 @@ static void *dbg_thread(void *arg) {
 }
 
 int board_start(void) {
+    // Run 51: bridge mode is saved across reboots (fpvos-usb) and takes
+    // the radio chip from the link - a unit that will not link may be
+    // saved in bridge, with nothing in this log saying so.
+    {
+        char text[32] = "";
+        FILE *f = fopen("/persist/fpvos/usb-saved-mode", "r");
+        if (f) { if (!fgets(text, sizeof(text), f)) text[0] = 0; fclose(f); }
+        printf("board: USB saved mode %s%s\n", usb_saved_bridge(text) ? "bridge" : "normal",
+               usb_saved_bridge(text) ? " (radio chip on USB, no link until normal)" : "");
+    }
     pthread_t t;
     if (pthread_create(&t, NULL, key_thread, NULL)) return -1;
     pthread_detach(t);
