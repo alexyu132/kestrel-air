@@ -18,6 +18,7 @@ void test_fcpoll(void);
 void test_frame_edge(void);
 void test_aptrack(void);
 void test_power(void);
+void test_standby(void);
 void test_n3(void);
 void test_genlock(void);
 void test_ringcap(void);

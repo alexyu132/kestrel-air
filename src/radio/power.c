@@ -13,6 +13,7 @@
 #include "camera/image.h"
 #include "common/clock.h"
 #include "radio/power_levels.h"
+#include "radio/standby.h"
 #include "unit/model.h"
 #include "video/video.h"
 
@@ -132,13 +133,13 @@ void *r_standby_thread(void *arg) {
         const int pathb = flying ? video_tune_pathb() : 1;
         const int hot = thermal_hot();
         const int cap = hot && flying ? cfg_get("sys_thermal_cap_dbm", 20) : -1;
-        int normal;
-        if (flying) normal = low_power || want != cur || pathb != cur_pathb || cap != cur_cap ? 1 : -1;
-        else if (!hot && cfg_get("sys_standby_mode", 1) == 0) normal = want != cur || low_power || cap != cur_cap ? 1 : -1;
-        else normal = !(cur == low && low_power) ? 0 : -1;
+        const struct standby_decision d = standby_decide(
+            flying, hot, cfg_get("sys_standby_mode", 1), want, cur, low,
+            low_power, pathb, cur_pathb, cap, cur_cap);
+        const int normal = d.action;
 
         if (normal == 0) {            // into low power, the sensor too
-            printf("radio: low power, %d dBm\n", low);
+            printf("radio: low power, %d dBm (%s)\n", low, d.reason);
             image_low_power(1);
             shared.low_power = 1;
             uint8_t a[3] = { 3, 0, 0 };
@@ -149,7 +150,7 @@ void *r_standby_thread(void *arg) {
             cur = low;
             low_power = 1;
         } else if (normal == 1) {     // out of it
-            printf("radio: normal power, %d mW (%s)\n", want, flying ? "flying" : "standby mode off");
+            printf("radio: normal power, %d mW (%s)\n", want, d.reason);
             image_low_power(0);
             shared.low_power = 0;
             r_set_rf_path_b(pathb);

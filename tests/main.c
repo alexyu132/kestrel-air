@@ -16,6 +16,7 @@ int main(void) {
     test_frame_edge();
     test_aptrack();
     test_power();
+    test_standby();
     test_n3();
     test_genlock();
     test_ringcap();

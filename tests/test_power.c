@@ -1,5 +1,6 @@
 #include "check.h"
 #include "radio/power_levels.h"
+#include "radio/standby.h"
 
 // The levels a ground may ask for (command 0x22): stock's, and ours.
 void test_power(void) {
@@ -31,4 +32,29 @@ void test_power(void) {
     for (int i = 0; i < POWER_LEVELS_N; i++) CHECK(power_levels[i].dbm <= 26);
     CHECK(power_level_of(630) == 0 && power_level_of(790) == 0);   // the removed TEST levels
     CHECK(power_level_of(0) == 0 && power_level_of(24) == 0);
+}
+
+// Run 49: standby/thermal decision table + reasons (radio/standby.h).
+// want/cur in mW encoding; parked cur == 13 (low dBm), low_power=1.
+void test_standby(void) {
+    // Idle + Auto Standby on: park; already parked: nothing.
+    CHECK(standby_decide(0,0,1, 200,200,13, 0, 1,1, -1,-1).action == 0);
+    CHECK(standby_decide(0,0,1, 200,13,13, 1, 1,1, -1,-1).action == -1);
+    // Idle + standby OFF: normal, and leaving park names the setting.
+    CHECK(standby_decide(0,0,0, 200,13,13, 1, 1,1, -1,-1).action == 1);
+    CHECK(standby_decide(0,0,0, 200,200,13, 0, 1,1, -1,-1).action == -1);
+    CHECK(standby_decide(0,0,0, 100,200,13, 0, 1,1, -1,-1).action == 1);
+    // Hot bench parks even with standby OFF, reason says overridden.
+    struct standby_decision d = standby_decide(0,1,0, 200,200,13, 0, 1,1, -1,-1);
+    CHECK(d.action == 0 && d.reason[0] == 't');
+    // Flying always leaves park; steady flying does nothing.
+    CHECK(standby_decide(1,0,1, 200,13,13, 1, 1,1, -1,-1).action == 1);
+    CHECK(standby_decide(1,0,1, 200,200,13, 0, 1,1, -1,-1).action == -1);
+    // Hot flying: cap on/off are reapplies, named; cap steady is not.
+    d = standby_decide(1,1,1, 200,200,13, 0, 1,1, 20,-1);
+    CHECK(d.action == 1 && d.reason[8] == 'c');
+    CHECK(standby_decide(1,1,1, 200,200,13, 0, 1,1, 20,20).action == -1);
+    CHECK(standby_decide(1,0,1, 200,200,13, 0, 1,1, -1,20).action == 1);
+    // Bench path-B toggle only matters flying (pathb forced 1 idle).
+    CHECK(standby_decide(1,0,1, 200,200,13, 0, 0,1, -1,-1).action == 1);
 }
