@@ -28,6 +28,7 @@
 //   ax ay az }
 
 #include "imu/imu.h"
+#include "imu/imu_policy.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -183,8 +184,9 @@ static void *imu_thread(void *arg) {
         uint64_t t_c = mono_us();
         unsigned bytes = (unsigned)crx[1] << 8 | crx[2];
         unsigned n = bytes / PKT;
-        if (bytes > 1900) {                           // about to overwrite: lost data
+        if (imu_fifo_flush(bytes)) {                  // about to overwrite: lost data
             overflows++;
+            printf("imu: FIFO %u bytes, flushing (%u overflows so far)\n", bytes, overflows);
             imu_flush_resync();
             have_prev = 0;
             continue;
@@ -200,7 +202,7 @@ static void *imu_thread(void *arg) {
             if (xfer(tx, buf, c * PKT + 1)) break;
             for (unsigned i = 0; i < c; i++) {
                 const uint8_t *p = buf + 1 + i * PKT;
-                if ((p[0] & 0xe0) != 0x60) { overflows++; imu_flush_resync(); have_prev = 0; ng = 0; done = n; break; }
+                if (!imu_pkt_header_ok(p[0])) { overflows++; printf("imu: bad FIFO packet header %02x, flushing (%u overflows so far)\n", p[0], overflows); imu_flush_resync(); have_prev = 0; ng = 0; done = n; break; }
                 uint16_t ts = (uint16_t)(p[14] << 8 | p[15]);
                 if (have_prev) {
                     unsigned d = (uint16_t)(ts - prev_ts);
@@ -355,7 +357,11 @@ uint32_t imu_sei(uint8_t *dst, uint32_t room, uint64_t pts, uint16_t pic) {
     for (int msg = 0; msg < 3; msg++) {
         int n = 0;
         pthread_mutex_lock(&mtx);
-        if (produced - consumed > 400) { consumed = produced - MAXN; flags = 1; }   // a stale backlog
+        if (imu_sei_backlog_drop(produced - consumed)) {   // a stale backlog
+            printf("imu: SEI backlog %llu samples, dropping to the newest %d (flagged in the SEI)\n",
+                   (unsigned long long)(produced - consumed), MAXN);
+            consumed = produced - MAXN; flags = 1;
+        }
         while (consumed < produced && n < MAXN) {
             const smp *s = &ring[consumed % NS];
             if (n && s->t - batch[0].t > SEI_SPAN_US) break;

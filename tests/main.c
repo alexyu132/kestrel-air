@@ -25,6 +25,7 @@ int main(void) {
     test_early_floor();
     test_queue_pct();
     test_led();
+    test_imu();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }
