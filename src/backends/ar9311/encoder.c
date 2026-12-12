@@ -103,6 +103,76 @@ static uint64_t progress;
 static uint32_t capture_lag_us;   // row 0's capture -> the capture driver's stamp
 static int slices;                // a whole picture's slices (KA_SLICE_COUNT)
 
+// Per-strip encode time, submit -> coded out, aggregated and logged
+// every 300 pictures: how long the WAVE5 itself takes a strip, apart
+// from the readout stagger before the submit and the radio after it
+// (the comparator's stated encode is 1.5 ms a picture; ours was
+// unmeasured). Each submit's mono time is kept in a FIFO ring a
+// strip, keyed by the capture stamp the coded buffer comes back
+// with, so a dropped or evicted entry is skipped rather than
+// mismatched with another picture's submit. Logging only - nothing
+// reads these back, and no path waits on them.
+#define ENC_TIMING_RING 16       // in flight a strip is at most BUFFERS; room to spare
+#define ENC_TIMING_PICTURES 300
+struct enc_timing { uint64_t stamp_us, submit_us; };
+static struct enc_timing enc_ring[STRIPS_MAX][ENC_TIMING_RING];
+static unsigned enc_ring_head[STRIPS_MAX], enc_ring_len[STRIPS_MAX];   // head: the oldest
+static unsigned long enc_count[STRIPS_MAX];
+static uint64_t enc_sum_us[STRIPS_MAX], enc_max_us[STRIPS_MAX];
+static unsigned enc_pictures;    // whole pictures taken in this window
+
+static void enc_timing_reset(void)
+{
+    memset(enc_ring_head, 0, sizeof(enc_ring_head));
+    memset(enc_ring_len, 0, sizeof(enc_ring_len));
+    memset(enc_count, 0, sizeof(enc_count));
+    memset(enc_sum_us, 0, sizeof(enc_sum_us));
+    memset(enc_max_us, 0, sizeof(enc_max_us));
+    enc_pictures = 0;
+}
+static void enc_timing_submit(int k, uint64_t stamp_us, uint64_t submit_us)
+{
+    if (enc_ring_len[k] == ENC_TIMING_RING) {
+        // Full: the oldest goes; its coded out finds no match and is skipped.
+        enc_ring_head[k] = (enc_ring_head[k] + 1) % ENC_TIMING_RING;
+        enc_ring_len[k]--;
+    }
+    enc_ring[k][(enc_ring_head[k] + enc_ring_len[k]) % ENC_TIMING_RING] =
+        (struct enc_timing){ stamp_us, submit_us };
+    enc_ring_len[k]++;
+}
+static void enc_timing_out(unsigned k, uint64_t stamp_us, uint64_t out_us, int picture_done)
+{
+    for (unsigned i = 0; i < enc_ring_len[k]; i++) {
+        const struct enc_timing *e = &enc_ring[k][(enc_ring_head[k] + i) % ENC_TIMING_RING];
+        if (e->stamp_us != stamp_us) continue;
+        const uint64_t dt = out_us > e->submit_us ? out_us - e->submit_us : 0;
+        enc_count[k]++;
+        enc_sum_us[k] += dt;
+        if (dt > enc_max_us[k]) enc_max_us[k] = dt;
+        // This one and anything older are done: coded comes out in
+        // submit order a strip, so an older entry still here never will.
+        enc_ring_head[k] = (enc_ring_head[k] + i + 1) % ENC_TIMING_RING;
+        enc_ring_len[k] -= i + 1;
+        break;
+    }
+    if (!picture_done || ++enc_pictures < ENC_TIMING_PICTURES) return;
+    char mean_s[64], max_s[64]; int mn = 0, mx = 0;
+    for (int s = 0; s < nstrips; s++) {
+        mn += snprintf(mean_s + mn, sizeof(mean_s) - (size_t)mn, "%s%.2f", s ? "/" : "",
+                       enc_count[s] ? enc_sum_us[s] / 1000.0 / (double)enc_count[s] : 0.0);
+        mx += snprintf(max_s + mx, sizeof(max_s) - (size_t)mx, "%s%.2f", s ? "/" : "",
+                       enc_max_us[s] / 1000.0);
+    }
+    printf("video: strip encode submit->out ms mean %s max %s (%u pictures)\n",
+           mean_s, max_s, enc_pictures);
+    // The next window's aggregates; the rings keep their in-flight submits.
+    memset(enc_count, 0, sizeof(enc_count));
+    memset(enc_sum_us, 0, sizeof(enc_sum_us));
+    memset(enc_max_us, 0, sizeof(enc_max_us));
+    enc_pictures = 0;
+}
+
 // Encoding before the picture is all in memory (the capture driver at depth 1,
 // which hands a buffer over as its frame starts to land): a mark in the luma
 // row KA_EARLY_ROW (768) is overwritten when the camera has written that far,
@@ -734,6 +804,7 @@ int venc_create(int kbps) {
     last_capture_us=0; channel_start_us=mono_us();
     out_strip=0;
     early_n=early_past=0; memset(early_wait_us,0,sizeof(early_wait_us));   // this channel's own
+    enc_timing_reset();   // ditto: no submits or aggregates carried over
     enabled=1; warmup=8; progress=mono_us();
     if (nstrips == 1)
         printf("video: AR9311 DMA-BUF encoder %dx%d@%d %dkbps, %d slices a picture, %s, capture stamps %u us late\n",
@@ -810,6 +881,8 @@ static int take_coded(uint8_t *dst,uint32_t room,vframe *out) {
     struct v4l2_plane p[1]={0};
     struct v4l2_buffer b=buffer(CAPTURE,MMAP,0,1,p);
     if(xioctl(s->fd,VIDIOC_DQBUF,&b)) return errno==EAGAIN ? 0 : recover("coded DQBUF");
+    const uint64_t out_us=mono_us();   // coded out, before the copy below
+    const uint64_t stamp_us=(uint64_t)b.timestamp.tv_sec*1000000+b.timestamp.tv_usec;
     if(b.index>=BUFFERS || p[0].bytesused>s->coded[b.index].size ||
        p[0].bytesused<=p[0].data_offset || (b.flags&V4L2_BUF_FLAG_ERROR)) {
         errno=EIO; return recover("encoded frame");
@@ -824,7 +897,7 @@ static int take_coded(uint8_t *dst,uint32_t room,vframe *out) {
     pic.key=(b.flags&V4L2_BUF_FLAG_KEYFRAME)?1:0;
     // Row 0's capture, as the stamps of the HiSilicon backend are: the
     // capture driver stamps its buffers when it hands them over.
-    pic.pts=(uint64_t)b.timestamp.tv_sec*1000000+b.timestamp.tv_usec-capture_lag_us;
+    pic.pts=stamp_us-capture_lag_us;
     if(xioctl(s->fd,VIDIOC_QBUF,&b)) return recover("coded requeue");
     // A picture's strips in order, all of one capture: a strip of another
     // would show two moments on the ground's screen at once.
@@ -833,6 +906,7 @@ static int take_coded(uint8_t *dst,uint32_t room,vframe *out) {
     out_strip=(out_strip+1)%(unsigned)nstrips;
     pic.on=1;
     if(!out_strip) { received++; left_frames=submitted-received; }
+    enc_timing_out(pic.strip,stamp_us,out_us,!out_strip);
     progress=mono_us();
     return next_slice(dst,room,out);
 }
@@ -855,7 +929,9 @@ static int submit_camera(unsigned index, struct timeval stamp, int k) {
             p[j].bytesused=p[j].data_offset+(j?(s->h+1)/2:s->h)*c_stride[j];
         }
     }
+    const uint64_t submit_us=mono_us();
     if(xioctl(s->fd,VIDIOC_QBUF,&b)) return recover("encoder DMA-BUF QBUF");
+    enc_timing_submit(k,(uint64_t)stamp.tv_sec*1000000+stamp.tv_usec,submit_us);
     held[index]|=1u<<k;
     if(!k) { submitted++; left_frames=submitted-received; }
     return 0;
