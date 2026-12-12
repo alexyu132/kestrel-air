@@ -18,6 +18,7 @@
 
 #include "unit/board.h"
 #include "unit/led_state.h"
+#include "unit/dbg_cmd.h"
 #include "platform/platform.h"
 #include "video/video.h"
 #include "app/state.h"
@@ -219,12 +220,19 @@ static void *key_thread(void *arg) {
 }
 
 // ---- debug commands (UDP 4486) --------------------------------------------
+// Unauthenticated, stock's subset, on every interface (the USB link is
+// the only one with an address on a P1 Air; a Lite's may differ, so no
+// bind address is assumed here). Run 56: every handled command is
+// logged with its source - a pairing ask or a bitrate set from the
+// network was previously indistinguishable from the button - and
+// unknown commands are counted instead of one log line per packet.
 
 static void *dbg_thread(void *arg) {
     (void)arg;
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in a;
     uint8_t b[1024];
+    unsigned long unknown = 0;
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
     a.sin_port = htons(4486);
@@ -233,22 +241,36 @@ static void *dbg_thread(void *arg) {
         perror("dbg cmd bind");
         return NULL;
     }
+    printf("board: debug commands on UDP 4486 (unauthenticated: status, bitrate, pairing)\n");
     for (;;) {
-        int n = (int)recv(s, b, sizeof(b), 0);
+        struct sockaddr_in from;
+        socklen_t flen = sizeof(from);
+        int n = (int)recvfrom(s, b, sizeof(b), 0, (struct sockaddr *)&from, &flen);
         if (n <= 0) continue;
-        switch (b[0]) {
-        case 0x82:
-            printf("board: mcs %d, throughput %d, connected %d, relay %d\n", radio_mcs(), radio_throughput(),
-                   radio_connected(), radio_relay_mode());
+        char peer[INET_ADDRSTRLEN] = "?";
+        inet_ntop(AF_INET, &from.sin_addr, peer, sizeof(peer));
+        switch (dbg_cmd_classify(b[0])) {
+        case DBG_CMD_STATUS:
+            printf("board: debug status from %s: mcs %d, throughput %d, connected %d, relay %d\n",
+                   peer, radio_mcs(), radio_throughput(), radio_connected(), radio_relay_mode());
             break;
-        case 0x85:
-            if (n >= 3) video_set_bitrate(b[1] | b[2] << 8);
+        case DBG_CMD_BITRATE:
+            if (n >= 3) {
+                printf("board: debug bitrate %d from %s\n", b[1] | b[2] << 8, peer);
+                video_set_bitrate(b[1] | b[2] << 8);
+            } else {
+                printf("board: debug bitrate from %s ignored: %d byte(s), needs 3\n", peer, n);
+            }
             break;
-        case 0x86:
+        case DBG_CMD_PAIR:
+            printf("board: debug pairing asked for from %s\n", peer);
             manu_trig = 1;
             break;
-        default:
-            printf("board: debug command 0x%02x not handled\n", b[0]);
+        case DBG_CMD_UNKNOWN:
+            unknown++;
+            if (dbg_unknown_should_log(unknown))
+                printf("board: debug command 0x%02x from %s not handled (%lu unknown so far)\n",
+                       b[0], peer, unknown);
             break;
         }
     }

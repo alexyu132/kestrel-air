@@ -30,3 +30,4 @@ void test_led(void);
 void test_imu(void);
 void test_bus_watch(void);
 void test_config(void);
+void test_dbg(void);

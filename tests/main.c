@@ -28,6 +28,7 @@ int main(void) {
     test_imu();
     test_bus_watch();
     test_config();
+    test_dbg();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }
