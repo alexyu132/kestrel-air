@@ -211,6 +211,11 @@ static void radio_lost(const char *why) {
 
 static void *bus_watchdog(void *arg) {
     (void)arg;
+    pthread_setname_np(pthread_self(), "bus-watchdog");
+    /* Run 53: a 1 s stats-file poll - never real-time, whatever
+     * thread first called bbc_hello() and spawned it. */
+    { struct sched_param sp = {0};
+      pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp); }
     int seen = 0;                       // the running chip's stats were read once
     unsigned long long uploads0 = 0, errors0 = 0, frames0 = 0;
     unsigned long long run_errors = 0;  // bus errors since this run of them began
@@ -283,4 +288,5 @@ static void *bus_watchdog(void *arg) {
 void bbc_bus_watchdog_start(void) {
     pthread_t t;
     if (!pthread_create(&t, NULL, bus_watchdog, NULL)) pthread_detach(t);
+    else printf("radio: bus watchdog thread failed to start - no watchdog\n");
 }

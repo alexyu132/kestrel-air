@@ -861,8 +861,9 @@ static void set_fifo(pthread_t t, int prio, const char *tag)
 {
     struct sched_param sp;
     sp.sched_priority = prio;
-    if (pthread_setschedparam(t, SCHED_FIFO, &sp) != 0)
-        printf("sched: %s: keeping SCHED_OTHER\n", tag);
+    { const int r = pthread_setschedparam(t, SCHED_FIFO, &sp);
+      if (r) printf("sched: %s: SCHED_FIFO %d refused (%s), keeping SCHED_OTHER\n",
+                    tag, prio, strerror(r)); }
 }
 
 int video_start(void) {
