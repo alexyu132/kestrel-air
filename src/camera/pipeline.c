@@ -389,6 +389,7 @@ int camera_set_frame_period_us(double period_us, int nominal_fps, int *vblank_ou
     (void)period_us; (void)nominal_fps; (void)vblank_out;
     return -1;
 }
+int camera_vblank_readback(void) { return -1; }
 
 int camera_has_864p144(void) {
     static int known[] = { -1, -1 };

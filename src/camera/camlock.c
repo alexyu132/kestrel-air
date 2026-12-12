@@ -180,7 +180,8 @@ static void *control_thread(void *arg) {
         if (!active) {
             if (locked || applied != nominal) {
                 if (restore_nominal(nominal) == 0)
-                    printf("camlock: off, %d fps\n", nominal);
+                    printf("camlock: off, %d fps, vblank %d readback %d\n", nominal,
+                           camlock_vblank(), camera_vblank_readback());
                 else
                     fprintf(stderr, "camlock: restoring %d fps refused\n", nominal);
                 applied = nominal;
@@ -227,8 +228,11 @@ static void *control_thread(void *arg) {
         }
         if (!settled && first_write_ms && fabs(e) < 200) {
             settled = 1;
-            printf("camlock: settled in %.1f s (median error %+.0f us, vblank %d)\n",
-                   (mono_ms() - lock_start_ms) / 1000.0, e, camlock_vblank());
+            // Run 47: readback beside intent - vblank is what the lock
+            // last wrote, readback is the sensor's own report now.
+            printf("camlock: settled in %.1f s (median error %+.0f us, vblank %d readback %d)\n",
+                   (mono_ms() - lock_start_ms) / 1000.0, e, camlock_vblank(),
+                   camera_vblank_readback());
         }
         // Divergence guard: a working loop is inside 1 ms long before
         // this (sim 2.5-4.3 s to 200 us). Still outside it 12 s after
@@ -251,8 +255,14 @@ static void *control_thread(void *arg) {
         }
         const uint64_t t = mono_ms();
         if (t - log_ms >= 5000 || fabs(e - logged_err) > 1000) {
-            printf("camlock: captures %+.0f us from the grid, %.3f fps asked, vblank %d, %s\n",
-                   e, applied, camlock_vblank(), settled ? "settled" : "acquiring");
+            const int vb = camlock_vblank(), rb = camera_vblank_readback();
+            printf("camlock: captures %+.0f us from the grid, %.3f fps asked, vblank %d readback %d, %s\n",
+                   e, applied, vb, rb, settled ? "settled" : "acquiring");
+            // Log-only (run 47): a readback that does not stand at the
+            // written value is the actuator not holding - named here,
+            // faulting on it waits for bench distributions.
+            if (vb >= 0 && rb >= 0 && rb != vb)
+                fprintf(stderr, "camlock: WARNING vblank readback %d != written %d\n", rb, vb);
             log_ms = t;
             logged_err = e;
         }

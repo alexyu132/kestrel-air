@@ -33,6 +33,7 @@ int  image_set_max_exposure(unsigned us);   // 0: none; -1 where not live
 // (KA_CMD_ANTIFLICKER), where the backend can (its info then says antiflicker=1).
 int  image_antiflicker_live(void);
 int  image_set_antiflicker(int hz);          // 50, 60 or 0: none; -1 where not live
+int  image_antiflicker_hz(void);             // ours (run 47): the Hz now set, 0 none (log)
 // Ours: the camera settings this backend applies, by the goggle's names
 // (rotate, scene, ev, wb, wb_lock, sat, contrast, sharpness, 3dnr, focus), comma
 // separated, for its info (cam_ctrl=); NULL: all of the stock ones.

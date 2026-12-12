@@ -833,9 +833,12 @@ int venc_create(int kbps) {
 		// The settings record (run 38): one line per channel naming
 		// what a bench log's timing windows ran under.
 		printf("video: settings record: %dx%d@%d %s strips %d early requested %d "
-		       "effective %d floor %d per mille whole-row %d, %d kbps\n",
+		       "effective %d floor %d per mille whole-row %d, %d kbps "
+		       "max-exp %u us antiflicker %d Hz 3dnr %d\n",
 		       width, height, src_fps, early_variant_running, nstrips,
-		       frac_req, frac, floor, nstrips == 1 ? early_row : 0, kbps);
+		       frac_req, frac, floor, nstrips == 1 ? early_row : 0, kbps,
+		       image_max_exposure_us, image_antiflicker_hz(),
+		       cfg_get("cam_3dnr_strength", 1));
 	}
 	if (request_buffers(capture_fd, CAPTURE, MMAP)) return -1;
 	for (unsigned int i = 0; i < BUFFERS; i++) {

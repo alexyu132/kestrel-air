@@ -223,6 +223,7 @@ int image_start(int fps, int angle) {
     puts("camera: source AE/AWB; Rotate, EV, White Balance, Saturation, Contrast, Sharpness and 3D DNR from the goggle");
     return 0;
 }
+int image_antiflicker_hz(void) { return banding_hz; }
 int image_set_antiflicker(int hz) {
     if (hz != 0 && hz != 50 && hz != 60) return -1;
     if (!image_antiflicker_live()) return -1;
@@ -310,6 +311,17 @@ void image_apply_all(void) {
     image_set_contrast(cfg_get("contrast", 0));
     image_set_sharpness(cfg_get("sharpness", 0));
     image_set_3dnr(cfg_get("cam_3dnr_strength", 5));
+    // Run 47: the tuning state in one line. Defaults (fresh config):
+    // ev 0, wb Auto, sat/contrast/sharpness Auto (0 = the tuning's),
+    // 3dnr 1 (the tuning's de3d, shown Auto; 0 is Off). Max Exposure
+    // and Anti-Flicker are the ground's, resent at link-up, not saved
+    // here. No WDR/HDR mode exists on this sensor/ISP path.
+    printf("camera: tuning ev_x10 %d wb %d sat %d contrast %d sharpness %d 3dnr %d "
+           "max-exp %u us antiflicker %d Hz\n",
+           cfg_get("ev_x10", 0), (int)(int16_t)cfg_get("cct", 0), cfg_get("sat", 0),
+           cfg_get("contrast", 0), cfg_get("sharpness", 0),
+           cfg_get("cam_3dnr_strength", 1), image_max_exposure_us,
+           image_antiflicker_hz());
 }
 // The goggle's Saturation and Contrast, 0 (Auto) or 1..10 with 5 the
 // tuning's, as the Lite maps them (camera/image.c sat_map, contrast_map):

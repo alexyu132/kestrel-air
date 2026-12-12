@@ -37,3 +37,7 @@ uint32_t camera_readout_us(void);             // ours: the sensor's readout of t
 // given) is the VBLANK written. 0 when written, -1 when refused.
 int camera_rate_settable(void);
 int camera_set_frame_period_us(double period_us, int nominal_fps, int *vblank_out);
+// Ours (run 47): the sensor's VBLANK read fresh from its driver now, lines;
+// -1 where it cannot be read. Log-only proof for camera lock: the value
+// the lock last wrote is its intent, this is what the sensor reports.
+int camera_vblank_readback(void);

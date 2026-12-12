@@ -83,7 +83,17 @@ void tstat_add(uint64_t pts, uint64_t got, uint64_t start, uint64_t end, int las
     if (end - ts.t0 >= 5000000) {
         image_isp_info isp;
         image_get_info(&isp);
-        printf("video: timing (5 s): exposure %u us, iso %.0f\n", isp.exp_time_us, isp.iso * 100);
+        // Run 47: one instantaneous sample at print time, not a window
+        // statistic; cap/antiflicker name what bounded it (0 cap: the
+        // tuning table's own, 10 ms before gain, 16.5 ms in the dark).
+        // iso reads 0 where the backend does not report it (the P1) -
+        // say so instead of printing a fake ISO 0.
+        if (isp.iso > 0)
+            printf("video: timing (5 s): exposure now %u us (cap %u us, antiflicker %d Hz), iso %.0f\n",
+                   isp.exp_time_us, image_max_exposure_us, image_antiflicker_hz(), isp.iso * 100);
+        else
+            printf("video: timing (5 s): exposure now %u us (cap %u us, antiflicker %d Hz), iso n/a\n",
+                   isp.exp_time_us, image_max_exposure_us, image_antiflicker_hz());
         tstat_line("capture -> first slice out", ts.first, ts.nf);
         tstat_line("capture -> last slice out", ts.last, ts.nl);
         if (ts.ns[0] || ts.ns[1]) {

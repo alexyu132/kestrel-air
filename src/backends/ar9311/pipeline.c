@@ -578,3 +578,16 @@ int camera_set_frame_period_us(double period_us, int nominal_fps, int *vblank_ou
     if (vblank_out) *vblank_out = vblank;
     return 0;
 }
+
+// Fresh VBLANK readback for the camlock log (run 47): ar9311_sensor_vblank
+// alone is the last timing read's cache, so read the timing again first.
+// The driver's value is the ctrl it verified in the sensor registers on
+// write (sc231ai s_ctrl reads 0x320e/0x320f back while streaming); this
+// proves the value still stands, not that a frame latched it - the
+// capture phase on the same log line is that half.
+int camera_vblank_readback(void) {
+    uint32_t line_ps, rows, exp;
+    if (!camera_rate_settable()) return -1;
+    if (ar9311_sensor_timing(&line_ps, &rows, &exp)) return -1;
+    return ar9311_sensor_vblank();
+}
