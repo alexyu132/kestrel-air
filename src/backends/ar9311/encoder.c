@@ -5,6 +5,7 @@
 #include "video/internal.h"
 #include "video/video.h"
 #include "video/slices.h"
+#include "video/early_floor.h"
 #include "camera/image.h"
 #include "backends/ar9311/camera.h"
 #include "app/state.h"
@@ -119,6 +120,10 @@ static struct enc_timing enc_ring[STRIPS_MAX][ENC_TIMING_RING];
 static unsigned enc_ring_head[STRIPS_MAX], enc_ring_len[STRIPS_MAX];   // head: the oldest
 static unsigned long enc_count[STRIPS_MAX];
 static uint64_t enc_sum_us[STRIPS_MAX], enc_max_us[STRIPS_MAX];
+// The fastest encode a strip: tear risk is set by the fastest
+// encoder, not the mean (round9 section 4.2 - a simple scene encodes
+// fast and catches the camera), so the floor calibration reads min.
+static uint64_t enc_min_us[STRIPS_MAX];
 static unsigned enc_pictures;    // whole pictures taken in this window
 
 static void enc_timing_reset(void)
@@ -128,8 +133,11 @@ static void enc_timing_reset(void)
     memset(enc_count, 0, sizeof(enc_count));
     memset(enc_sum_us, 0, sizeof(enc_sum_us));
     memset(enc_max_us, 0, sizeof(enc_max_us));
+    memset(enc_min_us, 0, sizeof(enc_min_us));
     enc_pictures = 0;
 }
+static int early_frac_eff_running, early_floor_running;   // the marks' fraction + its floor (below)
+static const char *early_variant_running = "1080p";       // 540 variant class, for the log
 static void enc_timing_submit(int k, uint64_t stamp_us, uint64_t submit_us)
 {
     if (enc_ring_len[k] == ENC_TIMING_RING) {
@@ -150,6 +158,7 @@ static void enc_timing_out(unsigned k, uint64_t stamp_us, uint64_t out_us, int p
         enc_count[k]++;
         enc_sum_us[k] += dt;
         if (dt > enc_max_us[k]) enc_max_us[k] = dt;
+        if (!enc_min_us[k] || dt < enc_min_us[k]) enc_min_us[k] = dt;
         // This one and anything older are done: coded comes out in
         // submit order a strip, so an older entry still here never will.
         enc_ring_head[k] = (enc_ring_head[k] + i + 1) % ENC_TIMING_RING;
@@ -157,19 +166,28 @@ static void enc_timing_out(unsigned k, uint64_t stamp_us, uint64_t out_us, int p
         break;
     }
     if (!picture_done || ++enc_pictures < ENC_TIMING_PICTURES) return;
-    char mean_s[64], max_s[64]; int mn = 0, mx = 0;
+    char mean_s[64], min_s[64], max_s[64]; int mn = 0, mi = 0, mx = 0;
     for (int s = 0; s < nstrips; s++) {
         mn += snprintf(mean_s + mn, sizeof(mean_s) - (size_t)mn, "%s%.2f", s ? "/" : "",
                        enc_count[s] ? enc_sum_us[s] / 1000.0 / (double)enc_count[s] : 0.0);
+        mi += snprintf(min_s + mi, sizeof(min_s) - (size_t)mi, "%s%.2f", s ? "/" : "",
+                       enc_min_us[s] / 1000.0);
         mx += snprintf(max_s + mx, sizeof(max_s) - (size_t)mx, "%s%.2f", s ? "/" : "",
                        enc_max_us[s] / 1000.0);
     }
-    printf("video: strip encode submit->out ms mean %s max %s (%u pictures)\n",
-           mean_s, max_s, enc_pictures);
+    // The settings this window ran under ride the line (run 38): a
+    // timing window without its Early Strip value, variant and strip
+    // count cannot calibrate anything (round9 section 5).
+    printf("video: strip encode submit->out ms mean %s min %s max %s (%u pictures, "
+           "%dx%d %s strips %d early %d per mille floor %d)\n",
+           mean_s, min_s, max_s, enc_pictures, width, height,
+           early_variant_running, nstrips, early_frac_eff_running,
+           early_floor_running);
     // The next window's aggregates; the rings keep their in-flight submits.
     memset(enc_count, 0, sizeof(enc_count));
     memset(enc_sum_us, 0, sizeof(enc_sum_us));
     memset(enc_max_us, 0, sizeof(enc_max_us));
+    memset(enc_min_us, 0, sizeof(enc_min_us));
     enc_pictures = 0;
 }
 
@@ -196,7 +214,8 @@ static uint32_t land_us;          // the stamp -> its frame's last row landed
 // Per-strip early submit (encode during readout, inside a strip): the
 // fraction of a strip's coded rows that must have landed before its
 // encoder is given the strip (KA_EARLY_STRIP_FRAC, per mille, default
-// 650, clamped 400..850). The race: the camera writes Lc us a row, the
+// 650, clamped 400..950, with a mode-dependent floor at 540p -
+// video/early_floor.h). The race: the camera writes Lc us a row, the
 // encoder reads Le us a row; the encoder must not pass the camera before
 // the strip's last row lands, which needs a gap at submit of at least
 // H*(1-Le/Lc) rows - 0.575*H at Lc=14.8, Le=6.3 us. 0.65 leaves the
@@ -222,11 +241,8 @@ static uint32_t land_us;          // the stamp -> its frame's last row landed
 // the setter's change test below.
 static int early_frac_set = -1, early_frac_running = -1;
 static int early_strip_frac(void) {
-	int f = early_frac_set >= 0 ? early_frac_set : env_int("KA_EARLY_STRIP_FRAC", 650);
-	if (f <= 0) return 0;
-	if (f < 400) f = 400;
-	if (f > 850) f = 850;
-	return f;
+	return early_frac_clamp(early_frac_set >= 0 ? early_frac_set
+	                                            : env_int("KA_EARLY_STRIP_FRAC", 650));
 }
 static unsigned early_forced[STRIPS_MAX];  // strips submitted by force, not by mark
 static unsigned early_n, early_past;  // pictures released at their row, and already past it
@@ -753,25 +769,61 @@ int venc_create(int kbps) {
 		// the camera - not to catch the camera before the strip ends
 		// (early_strip_frac, above). The mark is on the gap: the rows
 		// from the strip's first coded row to the mark.
+		// The mode-dependent Early Strip floor (run 38,
+		// video/early_floor.h): at 540p the coded rows land at a
+		// different rate per variant, so a fraction that is clean
+		// at 1080p tears strips there by design and confounds the
+		// variant bench. The requested value is kept; the marks
+		// run the effective one, and both are logged.
+		uint32_t srows = rows;
+		if (!srows) {
+			uint32_t l2 = 0, e2 = 0;
+			if (ar9311_sensor_timing(&l2, &srows, &e2)) srows = 0;
+		}
+		const int floor = early_floor_permille(height, (int)f->width,
+		                                       (int)f->height, srows);
+		const int frac_req = early_strip_frac();
+		const int frac = early_frac_effective(frac_req, floor);
+		early_variant_running =
+			height != 540 ? (height == 720 ? "720p" : "1080p") :
+			f->height == 544 ? (f->width == 960 ? "540-binned544" : "540-widthlie") :
+			f->width == 960 && f->height == 540 ?
+				(srows == 540 ? "540-rowbin" : "540-scaler") : "540-unknown";
+		if (frac != frac_req)
+			printf("video: WARNING early strip %d per mille is under the %s floor %d - "
+			       "marks run %d per mille (a lower value tears strips in this mode; "
+			       "OFF or >= %d to silence)\n",
+			       frac_req, early_variant_running, floor, frac, floor);
 		nmarks = !early_row ? 0 : nstrips == 1 ? 1 : nstrips;
 		for (int k = 0; k < nmarks; k++) {
 			if (nstrips == 1) {
 				mark_row[k] = early_row;
 			} else {
-				const int frac = early_strip_frac();
 				mark_row[k] = frac <= 0
 					? (int)(strip[k].y + strip[k].h - 1)
 					: (int)strip[k].y + (int)strip[k].h * frac / 1000;
 			}
 		}
-		if (nstrips > 1 && early_row && early_strip_frac())
+		if (nstrips > 1 && early_row && frac) {
+			// us per coded row landing: the scaler's coded row
+			// takes two sensor rows, every other mode one.
+			const double lc = (line / 1000000.0) *
+				(floor == 900 && f->width == 960 && f->height == 540 ? 2.0 : 1.0);
 			printf("video: strips go to their encoders at %d.%d%% of each strip's rows "
-			       "(camera %.2f us/row; clean here implies encoder >= %.2f us/row, model 6.3)\n",
-			       early_strip_frac() / 10, early_strip_frac() % 10,
-			       line / 1000000.0,
-			       (line / 1000000.0) * (1000 - early_strip_frac()) / 1000.0);
-		/* What this channel runs: a live change compares against it. */
-		early_frac_running = early_strip_frac();
+			       "(camera %.2f us/coded row; clean here implies encoder >= %.2f us/row, model 6.3)\n",
+			       frac / 10, frac % 10, lc, lc * (1000 - frac) / 1000.0);
+		}
+		/* What this channel runs: a live change compares against
+		 * the requested value, so re-sending it never recreates. */
+		early_frac_running = frac_req;
+		early_frac_eff_running = frac;
+		early_floor_running = floor;
+		// The settings record (run 38): one line per channel naming
+		// what a bench log's timing windows ran under.
+		printf("video: settings record: %dx%d@%d %s strips %d early requested %d "
+		       "effective %d floor %d per mille, %d kbps\n",
+		       width, height, src_fps, early_variant_running, nstrips,
+		       frac_req, frac, floor, kbps);
 	}
 	if (request_buffers(capture_fd, CAPTURE, MMAP)) return -1;
 	for (unsigned int i = 0; i < BUFFERS; i++) {
@@ -1206,9 +1258,7 @@ void video_set_strips(int n) {
  * Runs on ground.c's rx_thread; venc_create() runs on video.c's
  * read_thread: publish under venc_mtx, as video_set_strips() does. */
 void video_set_early_strip_frac(int frac) {
-    if (frac <= 0) frac = 0;
-    else if (frac < 400) frac = 400;
-    else if (frac > 850) frac = 850;
+    frac = early_frac_clamp(frac);
     pthread_mutex_lock(&venc_mtx);
     {
         const int runs = venc_running ? early_frac_running : -1;

@@ -21,6 +21,7 @@ int main(void) {
     test_ringcap();
     test_camlock();
     test_race();
+    test_early_floor();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

@@ -26,7 +26,8 @@ int  video_low_delay_lines(void);        // for camera_set_low_delay_lines
 // most this backend encodes (1: none).
 void video_set_strips(int n);
 void video_set_early_strip_frac(int frac);   // KA_CMD_EARLY_STRIP_FRAC: the early-strip fraction,
-// per mille (0: off, else 550..850); a change takes effect at the next picture
+// per mille (0: off, else 400..950; a 540p floor may raise the
+// effective value, logged); a change takes effect at the next picture
 void video_set_ring_cap(int ms);   // KA_CMD_RING_CAP: the packet ring's age cap, ms
 // (0: off, today's depth-only bound; else 4 or 8); live, from the next slice
 int  video_ring_cap_ms(void);      // the cap now, for the 5 s timing lines

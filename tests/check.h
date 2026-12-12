@@ -23,3 +23,4 @@ void test_genlock(void);
 void test_ringcap(void);
 void test_camlock(void);
 void test_race(void);
+void test_early_floor(void);
