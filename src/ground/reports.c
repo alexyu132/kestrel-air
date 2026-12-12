@@ -262,9 +262,10 @@ static void log_status(void) {
     status_ms = now_ms;
     radio_period r;
     radio_period_info(&r);
-    printf("status: armed=%d standby=%d tx=%ddBm tssi=%u/%u gain=%u/%u ofs=%d/%d mcs=%d thr=%dkbps"
+    printf("status: armed=%d standby=%d tx=%ddBm cap=%ddBm pathb=%d tssi=%u/%u gain=%u/%u ofs=%d/%d mcs=%d thr=%dkbps"
            " video=%d/%dkbps linked=%d batt=%umV getfail=%u sendfail=%u\n",
-           fc_flying(), shared.low_power ? 1 : 0, radio_tx_dbm(), r.tssi_a, r.tssi_b, r.gain_a, r.gain_b,
+           fc_flying(), shared.low_power ? 1 : 0, radio_tx_dbm(), radio_tx_cap_dbm(),
+           radio_path_b(), r.tssi_a, r.tssi_b, r.gain_a, r.gain_b,
            r.ofs_a, r.ofs_b, radio_mcs(), radio_throughput(), video_kbps(), radio_tgt_bitrate(),
            radio_connected(), (unsigned)radio_batt_mv(), (unsigned)shared.venc_get_fail,
            (unsigned)shared.vsend_fail);

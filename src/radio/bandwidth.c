@@ -49,7 +49,10 @@ void radio_bandwidth_request(int gear) {
 // sends it again at every link-up.
 void radio_set_max_bw(int mhz) {
     bw_max = (mhz > 0 && mhz < 40) ? 4 : 5;
-    printf("radio: video link bandwidth cap %d MHz\n", bw_max == 4 ? 20 : 40);
+    // The air-side cap is only ever 20 or 40: a ground Max Bandwidth
+    // of 5/10 MHz caps the goggle's radio and arrives here as 20.
+    printf("radio: video link bandwidth cap %d MHz (air-side; ground 5/10 arrives as 20)\n",
+           bw_max == 4 ? 20 : 40);
     if (r_connected && r_bw_cur > bw_max) radio_bandwidth_request(bw_max);
 }
 

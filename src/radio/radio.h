@@ -26,6 +26,8 @@ int  radio_reconnect_count(void);
 int  radio_retx_too_many(void);
 int  radio_tgt_bitrate(void);             // kbps
 int  radio_tx_dbm(void);                  // the TX power last applied, dBm (-1 before)
+int  radio_tx_cap_dbm(void);              // thermal cap in force, dBm (-1: none)
+int  radio_path_b(void);                  // second TX path last asked for (1 on, 0 standby)
 void radio_set_fps_coef(int coef);        // x10; 10 unless exposure-limited
 int  radio_ringbuf_left(void);            // bytes queued in the radio for port 3, -1 on error
 int  radio_wireless_time(uint32_t *ms);   // the radio's AP clock

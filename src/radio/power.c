@@ -39,6 +39,7 @@ int radio_tx_dbm(void) { return applied_dbm; }
 // sys_thermal_cap_dbm (20 dBm, 100 mW) rather than cut further: less heat,
 // and still a link to fly home on.
 static volatile int thermal_cap_dbm = -1;   // -1: no cap
+int radio_tx_cap_dbm(void) { return thermal_cap_dbm; }
 static int thermal_hot(void) {
     static int hot;
     const int t = shared.cpu_temp_x100;
@@ -94,7 +95,13 @@ static void set_local_power(int p) {
         if (tries++ == 0) printf("radio: TX power %d dBm: SET 8 refused (%d), retrying\n", dbm, e);
         usleep(10000);
     }
-    printf("radio: TX power %d dBm (%d mW asked)%s\n", dbm, p, automatic ? ", AUTO from 13 dBm" : "");
+    // Run 46: name the range actually handed to the radio (AUTO's
+    // top is dbm after the model/thermal caps above, not the level
+    // asked for) - the ground HUD shows the asked level only.
+    printf("radio: TX power %s %d..%d dBm (%d mW asked)%s%s\n",
+           automatic ? "AUTO" : "FIXED", min_dbm, dbm, p,
+           thermal_cap_dbm >= 0 ? ", thermal cap in force" : "",
+           dbm >= model_max_dbm() ? ", at this unit's top" : "");
     applied_dbm = dbm;
     // The Lite+'s front end goes to high power above 23 dBm (stock: 500 mW).
     if (model_lite_plus()) {

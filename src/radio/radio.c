@@ -282,7 +282,11 @@ int r_dispatch(uint8_t cmd, const uint8_t *args, int nargs) {
     return r_set(0x00c8, b, sizeof(b));
 }
 
+static volatile int path_b_asked = 1;   // on until standby asks otherwise
+int radio_path_b(void) { return path_b_asked; }
+
 void r_set_rf_path_b(int enable) {
+    path_b_asked = enable ? 1 : 0;
     if (!platform_radio_board_controls()) return;
     // Stock sends 256 bytes from a 17-byte buffer; the rest is heap
     // leftovers there, zeros here.
