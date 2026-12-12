@@ -1253,7 +1253,8 @@ void video_set_strips(int n) {
             pthread_mutex_unlock(&venc_mtx);
             return;
         }
-        printf("video: %s\n",n>1?"strips asked for":"whole pictures again");
+        if(n>1) printf("video: strips %d asked for (was %d)\n",n,runs);
+        else printf("video: whole pictures again (was %d strips - a whole-picture DVR recording or a stock ground)\n",runs);
         if(venc_running) {
             __sync_synchronize();
             venc_recreate=1;

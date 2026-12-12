@@ -40,7 +40,21 @@ const char *env_str(const char *name) {
 
 int env_int(const char *name, int def) {
     const char *v = env_str(name);
-    return v ? atoi(v) : def;
+    if (!v) return def;
+    // Whole value or the default, said once here (run 45): atoi read
+    // "4x" as 4 and "x" as 0, so a typo in the start script became a
+    // nearby setting (or zero) with nothing in the log.
+    char *end = NULL;
+    const long n = strtol(v, &end, 10);
+    if (!end || *end) {
+        static const char *warned;   // once per setting, not per call
+        if (warned != name) {
+            warned = name;
+            printf("settings: %s=%s is not a number - using %d\n", name, v, def);
+        }
+        return def;
+    }
+    return (int)n;
 }
 
 void settings_log(void) {

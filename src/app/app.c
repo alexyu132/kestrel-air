@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "camera/pipeline.h"
+#include "common/clock.h"
 #include "radio/radio.h"
 #include "app/config.h"
 #include "app/settings.h"
@@ -200,6 +201,7 @@ static int camera_try(int *w, int *h, int *f, int *sf, int angle, const char *wh
 }
 
 int app_run(volatile sig_atomic_t *keep_running) {
+    const uint64_t boot_start_ms = mono_ms();
     printf("app: kestrel-air %s\n", KA_VERSION);
     settings_log();
     if (model_init(BOARD_TYPE_FILE)) {
@@ -227,6 +229,10 @@ int app_run(volatile sig_atomic_t *keep_running) {
     board_start();
 
     int camera = camera_try(&w, &h, &f, &sf, angle, "camera at boot") == 0;
+    // Boot/link-up timing (run 45, log only): the air log carries no
+    // timestamps, so the camera and radio chunks are said in ms.
+    printf("app: boot: camera %s +%llums since app start\n", camera ? "up" : "failed",
+           (unsigned long long)(mono_ms() - boot_start_ms));
     camlock_nominal_fps(sf);   // the mode running now, for camera lock
     if (!camera) {
         atomic_store(&shared.camera_failed, 1);
@@ -263,6 +269,10 @@ int app_run(volatile sig_atomic_t *keep_running) {
         ground_start();
     }
     if (platform_fc_device()) fc_start(platform_fc_device());
+    printf("app: boot: radio %s, streaming %s +%llums since app start\n",
+           radio_init_failed ? "failed" : "up",
+           !radio_init_failed && camera ? "started" : "not started",
+           (unsigned long long)(mono_ms() - boot_start_ms));
     if (!radio_init_failed && camera) ready(1);
 
     for (int waited = 0; *keep_running; waited++) {

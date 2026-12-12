@@ -6,6 +6,7 @@
 #include "camera/image.h"
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <linux/v4l2-subdev.h>
 #include <linux/videodev2.h>
@@ -393,6 +394,14 @@ static void camera_binning_filter_apply(int on) {
 // thread's check) and 100 C reverts to 300 MHz, below the 110 C reboot.
 static int codec_clock_mhz;
 static int codec_clock_temp_ticks;
+// Run 45 soak record: peak temperature and seconds spent raised
+// since the clock was last set above 300, on the 10 s line - a
+// codec-500 soak verdict from the log, not from sampling it. And a
+// missing temperature reading while raised is said once: before it
+// was silent, with the 100 C revert blind.
+static int codec_clock_peak_x100;
+static int codec_clock_raised_ticks;   // 500 ms adc ticks above 300
+static int codec_clock_temp_blind;
 void camera_codec_clock_set(int mhz) {
     // Run 33: 600 MHz gated out (device: noise then black picture
     // until changed back + restart); 500 MHz works. Clamp 600->500.
@@ -419,6 +428,11 @@ void camera_codec_clock_set(int mhz) {
     }
     codec_clock_mhz = mhz;
     codec_clock_temp_ticks = 0;
+    if (mhz != 300) {   // a fresh raise (or off): the soak restarts
+        codec_clock_peak_x100 = 0;
+        codec_clock_raised_ticks = 0;
+    }
+    codec_clock_temp_blind = 0;
     char v[16] = "?";
     f = fopen(path, "r");
     if (f) { if (!fgets(v, sizeof(v), f)) v[0] = '?', v[1] = 0; fclose(f); }
@@ -427,16 +441,31 @@ void camera_codec_clock_set(int mhz) {
 }
 void camera_codec_clock_temp_check(int temp_x100) {
     if (!codec_clock_mhz) return;
+    if (temp_x100 == INT_MIN) {   // no reading: the revert is blind
+        if (!codec_clock_temp_blind) {
+            codec_clock_temp_blind = 1;
+            printf("camera: codec clock %d MHz: SoC temperature unavailable - the 100 C revert is blind\n",
+                   codec_clock_mhz);
+        }
+        return;
+    }
+    codec_clock_temp_blind = 0;
+    if (temp_x100 > codec_clock_peak_x100) codec_clock_peak_x100 = temp_x100;
+    if (codec_clock_mhz > 300) codec_clock_raised_ticks++;
     if (temp_x100 >= 10000 && codec_clock_mhz > 300) {
-        printf("camera: codec clock %d MHz at %d.%02d C: reverting to 300 MHz\n",
-               codec_clock_mhz, temp_x100 / 100, temp_x100 % 100);
+        printf("camera: codec clock %d MHz at %d.%02d C: reverting to 300 MHz (peak %d.%02d C after %d s raised)\n",
+               codec_clock_mhz, temp_x100 / 100, temp_x100 % 100,
+               codec_clock_peak_x100 / 100, codec_clock_peak_x100 % 100,
+               codec_clock_raised_ticks / 2);
         camera_codec_clock_set(300);
         return;
     }
     if (++codec_clock_temp_ticks >= 20) {   // the adc thread ticks 500 ms
         codec_clock_temp_ticks = 0;
-        printf("camera: codec clock %d MHz, SoC %d.%02d C\n",
-               codec_clock_mhz, temp_x100 / 100, temp_x100 % 100);
+        printf("camera: codec clock %d MHz, SoC %d.%02d C (peak %d.%02d C, %d s raised)\n",
+               codec_clock_mhz, temp_x100 / 100, temp_x100 % 100,
+               codec_clock_peak_x100 / 100, codec_clock_peak_x100 % 100,
+               codec_clock_raised_ticks / 2);
     }
 }
 
