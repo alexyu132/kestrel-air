@@ -26,6 +26,8 @@ static const struct { const char *name, *def, *what; } known[] = {
     { "KA_FRAMECLOCK", "1",            "P1 Air, 0: the radio clock off its frame off (radio/frameclock.c, backends/ar9311/platform.c)" },
     { "KA_FRAMECLOCK_TRACE", "",       "a file: each frame-interrupt read of the frame clock, its round trip and offset (radio/frameclock.c)" },
     { "KA_LD_LINES",   "64 / 128",     "VPSS low delay, lines (128 with intra refresh) (camera/pipeline.c)" },
+    { "KA_REPLY_PRIO", "45",           "real-time priority of the thread the radio's replies come through, 31-49; 0: none, as before (radio/client.c)" },
+    { "KA_WRITE_BATCH", "1",           "0: a slice over one write waits for each write's reply, as before (radio/client.c)" },
     { "KA_BW40",       "0",            "1: widen the video link to 40 MHz on its own (radio/bandwidth.c)" },
     { "KA_STRATEGY",   "the ground's", "video_strategy, whatever the ground's INIT_CFG says (app/config.c)" },
     { "KA_DUMP",       "off",          "file: the first KA_DUMP_KB KiB sent, as an Annex-B stream (video/video.c)" },

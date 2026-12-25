@@ -120,10 +120,29 @@ HOSTCC ?= cc
 TEST_SRCS = $(wildcard tests/*.c) $(SRC_DIR)/ground/frame.c $(SRC_DIR)/common/crc.c \
 	$(SRC_DIR)/common/json.c $(SRC_DIR)/common/file.c $(SRC_DIR)/app/config.c $(SRC_DIR)/video/ring.c $(SRC_DIR)/app/settings.c \
 	$(SRC_DIR)/unit/model.c $(SRC_DIR)/video/slices.c $(SRC_DIR)/unit/fcpoll.c $(SRC_DIR)/ground/logstream.c
-tests/run: $(TEST_SRCS) $(wildcard tests/*.h) $(wildcard protocol/*.h)
+# The headers too: most of what the tests check is in one.
+TEST_HDRS = $(wildcard tests/*.h tests/*/*.h protocol/*.h $(SRC_DIR)/*.h $(SRC_DIR)/*/*.h)
+tests/run: $(TEST_SRCS) $(TEST_HDRS)
 	$(HOSTCC) -O1 -g -Wall -Wextra -pthread -I$(SRC_DIR) -Iprotocol -Itests -o $@ $(TEST_SRCS) -lm
-test: tests/run
+# The send path as the unit runs it (video.c, ring.c, stats.c, client.c) on a
+# radio library, an encoder and a radio of its own: how the parts above are put
+# to use, not the parts.
+SEND_SRCS = tests/wiring/send.c $(SRC_DIR)/video/ring.c $(SRC_DIR)/video/stats.c \
+	$(SRC_DIR)/radio/client.c $(SRC_DIR)/app/settings.c
+.build/tests/send: $(SEND_SRCS) $(SRC_DIR)/video/video.c $(TEST_HDRS)
+	@mkdir -p .build/tests
+	$(HOSTCC) -O1 -g -Wall -Wextra -pthread -D_GNU_SOURCE -DKA_PLATFORM_AR9311 -Itests/wiring -I$(SRC_DIR) -Iprotocol \
+		-o $@ $(SEND_SRCS) -lm
+
+.build/tests/window: tests/wiring/window.c $(SRC_DIR)/video/stats.c $(TEST_HDRS)
+	@mkdir -p .build/tests
+	$(HOSTCC) -O1 -g -Wall -Wextra -pthread -D_GNU_SOURCE -DKA_PLATFORM_AR9311 -Itests/wiring -I$(SRC_DIR) -Iprotocol \
+		-o $@ $< $(SRC_DIR)/app/settings.c -lm
+
+test: tests/run .build/tests/send .build/tests/window
 	./tests/run
+	./.build/tests/send
+	./.build/tests/window
 	@# Lite logstream prune (C24): the hisilicon build graph must
 	@# contain no logstream object, the ar9311 graph must. A dry
 	@# run only - no toolchain or ar_libre needed to list objects.

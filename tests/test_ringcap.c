@@ -68,4 +68,17 @@ void test_ringcap(void) {
     CHECK(ringcap_chip_age_us(100000, 0, 60) == 0);    // unknown target
     CHECK(ringcap_chip_age_us(100000, 12000, 0) == 0);
     CHECK(ringcap_chip_age_us(-1, 12000, 60) == 0);    // no sample
+
+    // The rate's own steps: as counted while pictures come, 100 ms apart
+    // while the input is paused and the passes are the resume's 2 ms looks.
+    ringcap_pace p = { 0 };
+    CHECK(ringcap_step(&p, 0, 5) && ringcap_step(&p, 0, 5));
+    CHECK(!ringcap_step(&p, 1, 5 + RINGCAP_STEP_US - 1));
+    CHECK(ringcap_step(&p, 1, 5 + RINGCAP_STEP_US));
+    // Two that ask in one pass (the own backlog and a relay's): one step.
+    int steps = 0;
+    p.last_us = 0;
+    for (uint64_t t = 1000000; t < 1280000; t += 2000)
+        steps += ringcap_step(&p, 1, t) + ringcap_step(&p, 1, t);
+    CHECK(steps == 3);          // at once, 100 and 200 ms on: x0.51, not the floor
 }

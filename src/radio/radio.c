@@ -434,6 +434,7 @@ void radio_set_uart_mode(int mode) {
 #define EVQ 32
 static struct { int type; uint8_t d[136]; uint32_t len; } evq[EVQ];
 static int evq_head, evq_tail;
+static unsigned evq_lost;          // came with the queue full; said by the event thread
 static pthread_mutex_t evq_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t evq_cv = PTHREAD_COND_INITIALIZER;
 static bbc_event ev[6];
@@ -447,6 +448,8 @@ static void on_event(const uint8_t *d, uint32_t len, void *arg) {
         if (d) memcpy(evq[evq_tail].d, d, evq[evq_tail].len);
         evq_tail = n;
         pthread_cond_signal(&evq_cv);
+    } else {
+        evq_lost++;
     }
     pthread_mutex_unlock(&evq_mtx);
 }
@@ -534,7 +537,10 @@ static void *event_thread(void *arg) {
         uint8_t d[136];
         memcpy(d, evq[evq_head].d, len);
         evq_head = (evq_head + 1) % EVQ;
+        const unsigned lost = evq_lost;
+        evq_lost = 0;
         pthread_mutex_unlock(&evq_mtx);
+        if (lost) printf("radio: %u EVENTS LOST, the queue of %d was full\n", lost, EVQ - 1);
         handle_event(type, d, len);
     }
     return NULL;

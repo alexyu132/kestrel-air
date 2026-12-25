@@ -15,6 +15,7 @@
 #include "video/internal.h"
 #include "video/ring.h"
 #include "video/ringcap.h"
+#include "video/chipsample.h"
 #include "video/qreorder.h"
 #include "video/bytecap.h"
 #include "video/link_fallback.h"
@@ -85,11 +86,19 @@ static int fps_coef = 10;
 // command turns it on, and only where its info said ringcap=1.
 static volatile int ring_cap_ms;
 static ringcap_state ringcap;              // the read thread's alone
+static ringcap_pace rate_pace;             // and its last step of the rate
+static int trim_owed;                      // a trip's trim, not taken yet
+// A step of the read thread's now? Not while a trip's trim is owed: that one is next,
+// or a climb that comes round again after 100 ms took each turn before it.
+static int rate_step(uint64_t now_us) {
+    return !trim_owed && ringcap_step(&rate_pace, ringcap.paused, now_us);
+}
 volatile unsigned ringcap_pauses, ringcap_pause_ms;
 volatile unsigned ringcap_stale_pics, ringcap_stale_slices;
 volatile unsigned ringcap_dropped_capture;
 volatile unsigned ringcap_venc_downs;   // cap-trip trims (run 44 verdict)
-// The chip TX queue's bytes, sampled by the send thread: every 4 ms
+// The chip TX queue's bytes ahead of the slice last sent, sampled by the
+// send thread once that slice is out (video/chipsample.h): every 4 ms
 // while the cap is on (it judges the age sum), and cap-off from the
 // backlog check's existing ~50 ms round trip for the verdict lines
 // (run 44), so off still costs no extra radio traffic.
@@ -386,7 +395,7 @@ int video_send_window(void) {
 // holds the input paused.
 static void ring_cap_poll(void) {
     int cap = ring_cap_ms;
-    if (!cap && !ringcap.paused) return;   // off, and holding nothing: today
+    if (!cap && !ringcap.paused) { trim_owed = 0; return; }   // off, and holding nothing: today
     uint64_t now = mono_us();
     uint64_t head_t = 0;
     int64_t head_age = ring_head_t_got(&head_t) && now > head_t
@@ -396,7 +405,8 @@ static void ring_cap_poll(void) {
     uint64_t chip_age = chip >= 0 && now - chip_sample_us < 50000
                             ? ringcap_chip_age_us(chip, radio_tgt_bitrate(), fps) : 0;
     int act = ringcap_eval(&ringcap, cap, head_age, ring_count(), chip_age, now);
-    if (!act) return;
+    if (act & RINGCAP_VENC_DOWN) trim_owed = 1;
+    if (!act && !trim_owed) return;
     static uint64_t last_log_us;
     int log_it = now - last_log_us >= 1000000;   // trip lines at most 1/s
     if (act & RINGCAP_PAUSE) {
@@ -413,10 +423,14 @@ static void ring_cap_poll(void) {
                    cap, head_age > 0 ? head_age / 1000.0 : 0.0, chip_age / 1000.0,
                    ring_count());
         }
-        if (act & RINGCAP_VENC_DOWN) {
-            __atomic_add_fetch(&ringcap_venc_downs, 1, __ATOMIC_RELAXED);
-            venc_down(6);
-        }
+    }
+    // The trip's trim, the input paused by now: one of the steps (ringcap_step),
+    // so where the last was less than 100 ms ago it comes when that is up, or
+    // with the resume.
+    if (trim_owed && ringcap_step(&rate_pace, ringcap.paused, now)) {
+        trim_owed = 0;
+        __atomic_add_fetch(&ringcap_venc_downs, 1, __ATOMIC_RELAXED);
+        venc_down(6);
     }
     if (act & RINGCAP_RESUME) {
         uint64_t held_ms = (now - ringcap.pause_since_us) / 1000;
@@ -439,16 +453,18 @@ static void ring_cap_poll(void) {
 // busy (the drop thread then pauses the encoder) or trims the bitrate.
 static void cache_monitor(void) {
     static int cnt5;
+    const uint64_t now = mono_us();
     int n = ring_count();
     if (n >= 16) {
         __atomic_or_fetch(&busy, 2, __ATOMIC_RELAXED);
     } else if (n >= 10) {
         if (!(fc_bitmap & 8)) return;
-        if (cnt5 == 0) {
+        const int step = cnt5 == 0 && rate_step(now);
+        if (step) {
             if (video_verbose) printf("video: bitrate down, %d pictures queued in the encoder\n", n);
             venc_down(1);
         }
-        cnt5 = (cnt5 + 1) % 5;
+        if (cnt5 || step) cnt5 = (cnt5 + 1) % 5;
     } else {
         __atomic_and_fetch(&busy, ~2, __ATOMIC_RELAXED);
     }
@@ -461,7 +477,7 @@ static void cache_monitor(void) {
             __atomic_or_fetch(&busy, 2, __ATOMIC_RELAXED);
         } else if (fb && v > fb * 11 / 10) {
             if (video_verbose) printf("video: bitrate down, local backlog (%d)\n", c);
-            if (c > 3) { c = 0; venc_down(1); }
+            if (c > 3 && rate_step(now)) { c = 0; venc_down(1); }
             c++;
         }
     }
@@ -621,7 +637,7 @@ static void *read_thread(void *arg) {
         int cur = venc_kbps, want = radio_tgt_bitrate();
         if (cur < want) {
             cnt++;
-            if (cnt == 1 || cnt > (first ? 20 : 48)) {
+            if ((cnt == 1 || cnt > (first ? 20 : 48)) && rate_step(mono_us())) {
                 if (radio_retx_too_many()) {
                     int nk = (int)((double)cur - (double)want * 0.1);
                     if (nk >= want / 2) set_venc_bitrate(0, nk, 3);
@@ -631,6 +647,9 @@ static void *read_thread(void *arg) {
                 cnt = 1;
             }
         } else if (want < cur) {
+            // The target itself went down (the link's rate, a cap): followed at
+            // once, paused or not, and the next step counts from it.
+            rate_pace.last_us = mono_us();
             set_venc_bitrate(0, video_byte_cap() ? want : (int)(want * 0.7), 4); // bytecap: no 0.7 undershoot under SOFT floor
             cnt = 0;
         } else {
@@ -660,10 +679,16 @@ static void *read_thread(void *arg) {
         // the resume: at the usual 50 ms the ring could sit drained with
         // the encoder still stopped. Unpaused (and always, cap off) the
         // wait is today's 50 ms.
+        const uint64_t t_ask = mono_us();
         int r = stream_get(payload + stash_len, PKT_MAX - HDR - ext - 4 - stash_len, &f,
                            ringcap.paused ? 2 : 50);
         uint64_t t_got = mono_us();
         if (r < 1) {
+            // Paused, an empty wait is what is expected, and the wait
+            // was the 2 ms: 5 more here made the resume check, and a
+            // strip still coming out of the encoder, wait up to 7. Not
+            // where the read came back at once - this thread is FIFO.
+            if (r == 0 && ringcap.paused && t_got - t_ask >= 1000) continue;
             shared.venc_get_fail++;
             usleep(5000);
             continue;
@@ -896,7 +921,7 @@ static void *read_thread(void *arg) {
             if (f.frame_end) {
                 int tgt = radio_tgt_bitrate();
                 uint32_t lim = (uint32_t)((int)(tgt / (fps * 8.0) * 1024.0)) * 12 / 10;
-                if (p_bytes > lim) {
+                if (p_bytes > lim && rate_step(mono_us())) {
                     if (video_verbose) printf("video: bitrate down, picture of %u bytes over the target %u\n", p_bytes, lim);
                     venc_down(1);
                 }
@@ -912,20 +937,20 @@ static void *read_thread(void *arg) {
 // With a send window above 1 (--bb-window, or Ring Cap on): send without
 // waiting for this packet's acknowledgement (the radio acknowledges in
 // order; only the window limit makes us wait).
+// Both: the bytes the radio has queued, less than n where the rest failed, or -1.
 static int stream_send_async(uint8_t *p, uint32_t n) {
     if (!radio_connected()) return -1;
-    return bbc_write_async(&radio_video, p, n, video_send_window(), 1500) == 0 ? (int)n : -1;
+    return bbc_write_async(&radio_video, p, n, video_send_window(), 1500);
 }
 
 static int stream_send(uint8_t *p, uint32_t n) {
     uint32_t off = 0;
-    while (off < n) {
-        if (!radio_connected()) return -1;
-        int w = bbc_write(&radio_video, p + off, n - off, 1500);
-        if (w <= 0) return -1;
+    while (off < n && radio_connected()) {
+        int w = bbc_write_slice(&radio_video, p + off, n - off, 1500);
+        if (w <= 0) break;
         off += (uint32_t)w;
     }
-    return (int)n;
+    return off ? (int)off : -1;
 }
 
 static void *send_thread(void *arg) {
@@ -1005,16 +1030,6 @@ static void *send_thread(void *arg) {
                 ring_release();
                 continue;
             }
-            // The chip queue's bytes for the read thread's age sum, at most
-            // every 4 ms (a radio round trip), only while the cap is on.
-            if (radio_connected() && now_us - last_chip_us >= 4000) {
-                last_chip_us = now_us;
-                int left = radio_ringbuf_left();
-                if (left >= 0) {
-                    chip_bytes = left;
-                    chip_sample_us = last_chip_us;
-                }
-            }
         }
         // The 5 s lines' ring sample: depth behind this slice, its head
         // age, and the chip queue where a fresh sample exists. Always, cap
@@ -1023,7 +1038,7 @@ static void *send_thread(void *arg) {
             uint64_t now_us = mono_us();
             // Chip sample freshness: 50 ms while the cap polls
             // it every 4 ms; cap off it rides the backlog
-            // check below (~50 ms cadence, already paid for),
+            // check after the write (~50 ms cadence, already paid for),
             // so logging accepts 150 ms there (run 44: the
             // off flight's chip/eff-age verdict was blind).
             const uint64_t fresh_us = cap > 0 ? 50000 : 150000;
@@ -1039,34 +1054,6 @@ static void *send_thread(void *arg) {
             }
             tstat_ring_sample(ring_count(), head_age, chip,
                               eff_age, chip_age);
-        }
-
-        // The radio's own backlog on port 3 trims the rate.
-        uint32_t now = raw_ms();
-        if (cfg_get("video_strategy", 0) != 2 && radio_connected() && (fc_bitmap & 1) &&
-            now - last_check > 0x31 && (h[KA_H_SLICE] & (KA_SLICE_MORE | KA_SLICE_LAST)) != KA_SLICE_MORE) {
-            last_check = now;
-            int left = radio_ringbuf_left();
-            if (left >= 0) {
-                // Verdict sample (run 44): this round trip is
-                // already paid; keep the local chip queue for
-                // the 5 s lines even with Ring Cap off (the
-                // cap-on 4 ms sampler above overwrites it).
-                if (cap <= 0) {
-                    chip_bytes = left;
-                    chip_sample_us = mono_us();
-                }
-                if (radio_relay_mode() && radio_relay_bb_left() > left) left = radio_relay_bb_left();
-                int tgt = radio_tgt_bitrate();
-                int lim = (int)((tgt / 8.0) * 1024.0 / 60.0);
-                if (radio_mcs() <= 0) lim = lim * 16 / 10;
-                else if (h[KA_H_FPS] <= 60) lim = lim * 15 / 10;
-                if (left > lim) {
-                    if (video_verbose) printf("video: bitrate down, radio queue limit %d, queued %d\n", lim, left);
-                    set_venc_bitrate(0, (int)(venc_kbps * 0.8), 5);
-                    usleep(2000);
-                }
-            }
         }
 
         // Ours: how long this slice waited here, the last write's time, the backlog.
@@ -1152,7 +1139,47 @@ static void *send_thread(void *arg) {
             else
                 tstat_tdd(strip, -1, 0, 0, 0, 0);
         }
+        // The packet is the ring's again from here: what is still
+        // wanted of its header first.
+        const uint8_t slice_flags = h[KA_H_SLICE], pic_fps = h[KA_H_FPS];
         ring_release();
+
+        // What the radio still has queued, asked with this slice out and
+        // not in hand (video/chipsample.h): a round trip the slice, and
+        // everything behind it, used to wait for. Two askers: Ring Cap's
+        // age sum, and the backlog check that trims the rate, once in 50 ms
+        // after a picture's last slice. Both let a waiting slice go first.
+        // One answer does for both.
+        const uint32_t now = raw_ms();
+        const int check_backlog =
+            cfg_get("video_strategy", 0) != 2 && (fc_bitmap & 1) &&
+            backlog_due(ring_count(), now - last_check) &&
+            (slice_flags & (KA_SLICE_MORE | KA_SLICE_LAST)) != KA_SLICE_MORE;
+        const uint64_t ask_us = mono_us();
+        if (!radio_connected() ||
+            !(check_backlog || chipsample_due(cap, ring_count(), ask_us - last_chip_us)))
+            continue;
+        last_chip_us = ask_us;
+        int left = chipsample_ahead(radio_ringbuf_left(), sent);
+        if (left >= 0) {
+            chip_bytes = left;
+            chip_sample_us = ask_us;
+        }
+        if (!check_backlog) continue;
+        last_check = now;
+        if (left < 0) continue;
+        // The radio's own backlog on port 3 trims the rate.
+        if (radio_relay_mode() && radio_relay_bb_left() > left) left = radio_relay_bb_left();
+        int tgt = radio_tgt_bitrate();
+        int lim = (int)((tgt / 8.0) * 1024.0 / 60.0);
+        if (radio_mcs() <= 0) lim = lim * 16 / 10;
+        else if (pic_fps <= 60) lim = lim * 15 / 10;
+        if (left > lim) {
+            if (video_verbose) printf("video: bitrate down, radio queue limit %d, queued %d\n", lim, left);
+            set_venc_bitrate(0, (int)(venc_kbps * 0.8), 5);
+            // Stock's pause for the radio to drain: not with a slice waiting.
+            if (!ring_count()) usleep(2000);
+        }
     }
     return NULL;
 }
@@ -1218,6 +1245,7 @@ static void set_fifo(pthread_t t, int prio, const char *tag)
 int video_start(void) {
     pthread_t t;
     if (ring_init()) return -1;
+    tstat_start();
     if (pthread_create(&t, NULL, send_thread, NULL)) return -1;
     set_fifo(t, 30, "send");
     pthread_detach(t);

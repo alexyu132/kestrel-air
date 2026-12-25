@@ -6,11 +6,16 @@
 // event itself; the calls here map onto it one for one. Pipelined writes
 // (bbc_write_async, --bb-window above 1) are written synchronously for now.
 #include "radio/client.h"
+#include "radio/replyprio.h"
+#include "app/settings.h"
 
 void bbc_bus_watchdog_start(void);   // below
 #include <arlink.h>
+#include <dirent.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -22,12 +27,66 @@ static pthread_mutex_t conn_mtx = PTHREAD_MUTEX_INITIALIZER;
 static bb_host_t *bb_host;
 static bb_dev_handle_t *bb_dev;
 
+// The library's reader thread carries every reply from the radio. A video
+// write is not over until its reply has come through that thread, and the send
+// thread (FIFO 30, video/video.c) starts no other slice before then - nor does
+// any request to the radio come back sooner. The thread inherits the scheduling
+// of whoever connects, which is main's SCHED_OTHER: with everything either side
+// of it real-time (the kernel's SDIO threads at 50, read 40, send 30), each
+// slice still waited its turn behind the image, telemetry and log threads.
+// So the connect is made at the priority the reader is to have: above the two
+// video threads that wait on it, below the kernel's interrupt threads. Its work
+// is a frame split and a wake-up; events are only queued there (radio.c).
+// The library's heartbeat inherits it too: one empty frame every 120 ms.
+// Which of this process's threads run at FIFO prio: what the scheduler says, not
+// what was asked of it.
+static int threads_at(int prio) {
+    DIR *d = opendir("/proc/self/task");
+    int n = 0;
+    for (struct dirent *e; d && (e = readdir(d));) {
+        const int tid = atoi(e->d_name);
+        struct sched_param sp;
+        if (tid > 0 && sched_getscheduler(tid) == SCHED_FIFO && !sched_getparam(tid, &sp) && sp.sched_priority == prio) n++;
+    }
+    if (d) closedir(d);
+    return n;
+}
+
+static int connect_host(void) {
+    const int asked = env_int("KA_REPLY_PRIO", REPLY_PRIO), prio = reply_prio(asked);
+    int policy = SCHED_OTHER, before = 0, e = 0;
+    struct sched_param was = { 0 }, sp = { .sched_priority = prio };
+    if (prio != asked)
+        printf("sched: radio replies: KA_REPLY_PRIO %d IS NEITHER 0 NOR %d-%d, TAKEN AS %d\n",
+               asked, REPLY_PRIO_MIN, REPLY_PRIO_MAX, prio);
+    if (prio) {
+        before = threads_at(prio);
+        e = pthread_getschedparam(pthread_self(), &policy, &was);
+        if (!e) e = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    }
+    const int r = bb_host_connect(&bb_host, NULL, 0);
+    if (prio && !e) {
+        const int back = pthread_setschedparam(pthread_self(), policy, &was);
+        if (back) printf("sched: radio replies: THE CONNECTING THREAD STAYS AT FIFO %d (%s)\n", prio, strerror(back));
+        // This thread is counted out where it could not be put back.
+        const int on = threads_at(prio) - before - (back != 0);
+        if (r == 0 && on > 0)
+            printf("sched: radio replies: SCHED_FIFO %d, %d threads of the library's running at it\n", prio, on);
+        else if (r == 0)
+            printf("sched: radio replies: SCHED_FIFO %d ASKED, NO THREAD OF THE LIBRARY'S RUNS AT IT\n", prio);
+    } else if (r == 0) {
+        printf("sched: radio replies: SCHED_OTHER (%s)\n",
+               e ? strerror(e) : "KA_REPLY_PRIO=0");
+    }
+    return r;
+}
+
 // Connect on first use; 0 once connected.
 static int ensure_connected(void) {
     pthread_mutex_lock(&conn_mtx);
     if (!bb_dev) {
         bb_dev_list_t *list = NULL;
-        if (!bb_host && bb_host_connect(&bb_host, NULL, 0) != 0) {
+        if (!bb_host && connect_host() != 0) {
             bb_host = NULL;
         } else if (bb_dev_getlist(bb_host, &list) > 0) {
             bb_dev = bb_dev_open(list[0]);
@@ -68,6 +127,20 @@ static void *reader(void *arg) {
     return NULL;
 }
 
+// Each piece's answer, from the library on the writing thread. A call that comes
+// back short is one count however many pieces of it the radio refused: up to
+// seven behind the first, on a radio that queues one.
+static void on_piece(int fd, uint32_t len, int32_t taken, uint64_t ns, void *arg) {
+    (void)fd; (void)ns;
+    bbc_sock *s = arg;
+    pthread_mutex_lock(&s->mtx);
+    s->pieces++;
+    if (taken > 0) s->cut += (uint32_t)taken < len;
+    else if (taken <= -256) s->refused++;      // the radio's own codes: -263, -264
+    else s->unanswered++;                      // -ETIMEDOUT and the like
+    pthread_mutex_unlock(&s->mtx);
+}
+
 int bbc_open(bbc_sock *s, int slot, int bb_port,
              uint32_t tx_buf, uint32_t rx_buf, bbc_rx_cb rx, void *rx_arg) {
     memset(s, 0, sizeof(*s));
@@ -86,6 +159,7 @@ int bbc_open(bbc_sock *s, int slot, int bb_port,
     s->fd = fd;
     pthread_mutex_init(&s->mtx, NULL);
     pthread_cond_init(&s->cv, NULL);
+    arlink_socket_on_write(fd, on_piece, s);
     s->alive = 1;
     if (pthread_create(&s->reader, NULL, reader, s)) {
         s->alive = 0;
@@ -103,10 +177,11 @@ void bbc_set_rx(bbc_sock *s, bbc_rx_cb rx, void *rx_arg) {
     pthread_mutex_unlock(&s->mtx);
 }
 
-int bbc_write(bbc_sock *s, const void *data, uint32_t len, int timeout_ms) {
+static int write_one(bbc_sock *s, const void *data, uint32_t len, int timeout_ms, int batch) {
     if (!s->alive) return -1;
     uint64_t t0 = mono_us();
-    int w = bb_socket_write(s->fd, data, len, timeout_ms);
+    int w = batch ? arlink_socket_write_all(s->fd, data, len, timeout_ms)
+                  : bb_socket_write(s->fd, data, len, timeout_ms);
     pthread_mutex_lock(&s->mtx);
     if (w > 0) {
         if (s->nlat < 1024) s->lat_us[s->nlat++] = (int)(mono_us() - t0);
@@ -116,6 +191,33 @@ int bbc_write(bbc_sock *s, const void *data, uint32_t len, int timeout_ms) {
     }
     pthread_mutex_unlock(&s->mtx);
     return w > 0 ? w : -1;
+}
+
+int bbc_write(bbc_sock *s, const void *data, uint32_t len, int timeout_ms) {
+    return write_one(s, data, len, timeout_ms, 0);
+}
+
+// ar_libre measured the wait it saves on an air unit's SDIO: the next piece of
+// a slice went ~1.1 ms after the last one (p90 1.8), back to back 0.7 (p90
+// 1.0). Open8030 as an air unit queues five writes on the video port. A radio
+// that queues one (stock) refuses a write that comes too soon, and one that
+// queues five the sixth: nothing is lost - the library then goes by the radio's
+// own count, and the caller sends the rest again - but the refused write's time
+// on the bus is. How often is on the 5 s "pkt size" line (stats.c).
+int bbc_write_slice(bbc_sock *s, const void *data, uint32_t len, int timeout_ms) {
+    static int said;
+    const int batch = bbc_write_batch();
+    if (!said) {
+        said = 1;
+        printf("radio: a slice's writes go %s\n", batch ? "back to back" : "one at a time (KA_WRITE_BATCH=0)");
+    }
+    return write_one(s, data, len, timeout_ms, batch);
+}
+
+int bbc_write_batch(void) {
+    static int batch = -1;
+    if (batch < 0) batch = env_int("KA_WRITE_BATCH", 1) != 0;
+    return batch;
 }
 
 int bbc_ioctl_connect(bbc_ioctl_conn *c) {
@@ -138,20 +240,20 @@ int bbc_write_async(bbc_sock *s, const void *data, uint32_t len, int window, int
     const uint8_t *p = data;
     uint32_t off = 0;
     while (off < len) {
-        int w = bbc_write(s, p + off, len - off, timeout_ms);
-        if (w <= 0) return -1;
+        int w = bbc_write_slice(s, p + off, len - off, timeout_ms);
+        if (w <= 0) break;
         off += (uint32_t)w;
     }
-    return 0;
+    return off ? (int)off : -1;
 }
 
-int bbc_take_latencies(bbc_sock *s, int *out, int max, uint32_t *partial, uint32_t *lost) {
+int bbc_take_latencies(bbc_sock *s, int *out, int max, bbc_write_counts *counts) {
     pthread_mutex_lock(&s->mtx);
     int n = s->nlat < max ? s->nlat : max;
     memcpy(out, s->lat_us, n * sizeof(int));
     s->nlat = 0;
-    if (partial) { *partial = s->partial; s->partial = 0; }
-    if (lost) { *lost = s->lost; s->lost = 0; }
+    *counts = (bbc_write_counts){ s->partial, s->lost, s->pieces, s->refused, s->cut, s->unanswered };
+    s->partial = s->lost = s->pieces = s->refused = s->cut = s->unanswered = 0;
     pthread_mutex_unlock(&s->mtx);
     return n;
 }

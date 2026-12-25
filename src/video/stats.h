@@ -2,6 +2,9 @@
 #pragma once
 #include <stdint.h>
 
+// The thread that prints the 5 s lines, at normal priority: the video threads
+// only record. Without it the send thread prints them.
+void tstat_start(void);
 // One slice: captured at pts, out of the encoder at got, sent from start to
 // end (all us, CLOCK_MONOTONIC).
 // strip: the slice's KA_SLICE_STRIP index (0..3), or -1 where the caller
